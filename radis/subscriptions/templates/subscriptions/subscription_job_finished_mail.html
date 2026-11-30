@@ -1,19 +1,18 @@
-{% load core_extras %}
 {% load base_url from common_extras %}
-<h2>New reports for subscription '{{ subscription.name }}'</h2>
+{% base_url as site_url %}
+{% url 'subscription_inbox' subscription.id as inbox_path %}
+{% url 'subscription_detail' subscription.id as detail_path %}
+<h2>Subscription '{{ subscription.name }}'</h2>
 <p>
-    The subscription job of your subscription '{{ subscription.name }}' terminated with status {{ job.status.label }}: {{ job.message }}
+    The subscription job of your subscription '{{ subscription.name }}' terminated with status {{ job.get_status_display }}: {{ job.message }}
 </p>
-{% if job.status == "SU" %}
-    <p>There are new reports available.</p>
-    {% for subscribed_item in new_items %}
-        <div>
-            {% include "reports/_report_header.html" with report=subscribed_item.report %}
-            <a href="{% base_url %}{% url 'report_detail' subscribed_item.report.id %}">View report</a>
-        </div>
-        <br>
-    {% endfor %}
+{% if new_item_count %}
+    <p>
+        It added {{ new_item_count }} new report{{ new_item_count|pluralize }} to the inbox:
+        <a href="{{ site_url }}{{ inbox_path }}">{{ site_url }}{{ inbox_path }}</a>
+    </p>
 {% endif %}
 <p>
-    Click <a href="{% base_url %}{% url 'subscription_detail' subscription.id %}">here</a> to view and manage the subscription.
+    View and manage the subscription:
+    <a href="{{ site_url }}{{ detail_path }}">{{ site_url }}{{ detail_path }}</a>
 </p>

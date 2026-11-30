@@ -119,12 +119,12 @@ Set up subscriptions to be notified when new reports match your criteria. RADIS 
 4. Narrow down the reports with the filters on the right: Patient ID, Language, Modalities, Study Description, Patient Sex, and Age Range
 5. Optionally add up to three **Filter Questions**. Each is a yes/no question about the report (e.g. "Does the report describe a new pulmonary nodule?") together with the answer that should be accepted (Yes or No). A report only enters your inbox when the AI's answer to every question matches
 6. Optionally add up to ten **Extraction Fields** to have data extracted from every matching report. Each field has a Name (same rules as for extraction job fields, see below), a Description telling the AI what to extract, and an Output Type (Text, Numeric, Boolean, or Selection with a fixed list of options). Use the `[ ]` toggle next to the type to collect multiple values per report
-7. Check "Notify me via mail of new reports" if you want an email whenever a refresh finds new reports
+7. Check "Notify me via mail of new reports" if you want an email whenever a refresh finds new reports. The mail tells you how many reports were added and links to the inbox; it contains no report or patient data. A refresh that finds nothing sends no mail, one that fails sends its status
 8. Save the subscription
 
 Only reports that arrive (or are updated) after the subscription was created are considered; existing reports are not searched retroactively.
 
-A subscription belongs to the group that was active when you created it and keeps collecting that group's reports even if you switch your active group later. The inbox always lists them, but a report only opens if it belongs to your active group, so you may need to switch back to that group. The report links in the notification mail work the same way. If you are removed from that group, the subscription pauses until you are a member again.
+A subscription belongs to the group that was active when you created it and keeps collecting that group's reports even if you switch your active group later. The inbox always lists them, but a report only opens if it belongs to your active group, so you may need to switch back to that group. If you are removed from that group, the subscription pauses until you are a member again.
 
 #### Inbox
 
