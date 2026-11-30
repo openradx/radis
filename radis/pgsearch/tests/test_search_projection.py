@@ -15,10 +15,12 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from radis.pgsearch.models import ReportSearchIndex
+from radis.pgsearch.providers import _build_filter_query
 from radis.pgsearch.utils.indexing import bulk_upsert_report_search_indexes
 from radis.pgsearch.utils.projection import sync_projection
 from radis.reports.factories import LanguageFactory, ModalityFactory, ReportFactory
 from radis.reports.models import Language, Modality, Report
+from radis.search.site import SearchFilters
 
 pytestmark = pytest.mark.django_db
 
@@ -300,6 +302,33 @@ def test_bulk_upsert_populates_the_projection():
     assert index.language_code == "en"
     assert index.group_ids == [group.pk]
     assert index.modality_codes == ["CT"]
+    assert index.withdrawn is False
+
+
+def test_bulk_upsert_hides_a_new_row_until_its_projection_is_filled(monkeypatch):
+    """A report can be withdrawn before its first indexing. Its new row must not
+    become searchable when the group trigger fills group_ids before
+    sync_projection has set the withdrawn flag."""
+    report = ReportFactory.create(language=LanguageFactory.create(code="en"))
+    group = GroupFactory.create()
+    report.groups.add(group)
+    ReportSearchIndex.objects.filter(report=report).delete()
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=timezone.now())
+    searchable = ReportSearchIndex.objects.filter(
+        _build_filter_query(SearchFilters(group=group.pk)), report=report
+    )
+    searchable_before_sync: list[bool] = []
+
+    def change_groups_then_sync(report_ids):
+        report.groups.add(GroupFactory.create())
+        searchable_before_sync.append(searchable.exists())
+        sync_projection(report_ids)
+
+    monkeypatch.setattr("radis.pgsearch.utils.indexing.sync_projection", change_groups_then_sync)
+    bulk_upsert_report_search_indexes([report.pk])
+
+    assert searchable_before_sync == [False]
+    assert not searchable.exists()
 
 
 def test_backfill_fills_rows_that_predate_the_projection():

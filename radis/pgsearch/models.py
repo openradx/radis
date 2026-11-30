@@ -43,7 +43,9 @@ class ReportSearchIndex(models.Model):
     # Mirrors reports_report.withdrawn_at IS NOT NULL. A boolean, not a
     # timestamp: the scan predicate only needs live/not-live. db_default keeps
     # the default in the database, so rows inserted without the column (code
-    # from before it, raw SQL) still get false.
+    # from before it, raw SQL) still get false. The bulk writer inserts a new
+    # row as true, which hides it until sync_projection() has set the real
+    # value (see utils/indexing.py).
     withdrawn = models.BooleanField(default=False, db_default=False)
 
     class Meta:

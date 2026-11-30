@@ -86,6 +86,12 @@ The other copies of the scalar columns gain the column too:
 makes the create path set it) and `DRIFT_SQL` in `check_search_projection`. The
 0004 backfill predates the column and stays as it is.
 
+The bulk index writer inserts a new row with `withdrawn = true`, and its
+`sync_projection()` call then sets the real value. A report can be withdrawn
+before its first indexing, when the trigger finds no index row to flag. With
+the column default, the group trigger could fill `group_ids` on the new row
+and so make it searchable before `sync_projection()` has flagged it.
+
 No index on the projection column: the candidate scan is a full parallel scan
 by design, and `withdrawn = false` rides along at effectively zero cost.
 
@@ -194,7 +200,9 @@ staging). Irrelevant for the intended handfuls.
 - **pgsearch**: the trigger syncs `withdrawn` on withdraw and restore, also for
   several reports in one UPDATE; the migration's reverse SQL restores the
   previous function; `check_search_projection` reports no drift after a round
-  trip and detects drift in the column; `search()` in both modes, `count()`,
+  trip and detects drift in the column; a row the bulk writer has just
+  inserted stays hidden until its projection is filled, also when the group
+  trigger fills `group_ids` first; `search()` in both modes, `count()`,
   `retrieve()` and `filter()` exclude a withdrawn report, also when the page
   comes from a ranking cached before the withdrawal.
 - **API**: upsert on a withdrawn report updates content and stays withdrawn;
