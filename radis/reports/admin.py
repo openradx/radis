@@ -1,12 +1,15 @@
 import logging
 
+from adit_radis_shared.common.types import AuthenticatedHttpRequest
 from django.contrib import admin, messages
+from django.contrib.auth import get_permission_codename
 from django.db import transaction
 from django.db.models.query import QuerySet
 from django.http.request import HttpRequest
 from django.http.response import HttpResponse
 
-from radis.labels.models import LabelResult
+from radis.labels.models import GateAnswer, LabelResult
+from radis.pgsearch.models import ReportSearchIndex
 
 from .models import Language, Metadata, Modality, Report, ReportsAppSettings
 from .site import reports_created_handlers, reports_deleted_handlers, reports_updated_handlers
@@ -74,6 +77,20 @@ class LabelResultInline(admin.TabularInline):
 
 class ReportAdmin(admin.ModelAdmin):
     inlines = [MetadataInline, LabelResultInline]
+
+    def get_deleted_objects(self, objs, request: AuthenticatedHttpRequest):
+        deleted_objects, model_count, perms_needed, protected = super().get_deleted_objects(
+            objs, request
+        )
+        # The admins of these types refuse every delete so that no row is removed on its
+        # own, and Django asks them again for the rows a report takes with it. For those
+        # the model's delete permission decides instead.
+        for model in (ReportSearchIndex, LabelResult, GateAnswer):
+            opts = model._meta
+            codename = get_permission_codename("delete", opts)
+            if request.user.has_perm(f"{opts.app_label}.{codename}"):
+                perms_needed.discard(opts.verbose_name)
+        return deleted_objects, model_count, perms_needed, protected
 
     def delete_model(self, request: HttpRequest, obj: Report) -> None:
         # Called when deleting a single report (from the admin form view)
