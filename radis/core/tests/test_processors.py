@@ -1,3 +1,4 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
@@ -362,3 +363,24 @@ def test_start_finalizes_to_canceled_when_cancel_lands_during_processing():
 
     job.refresh_from_db()
     assert job.status == AnalysisJob.Status.CANCELED
+
+
+@pytest.mark.django_db
+def test_job_started_at_is_the_start_of_its_first_task():
+    user = UserFactory.create()
+    job = ExtractionJobFactory.create(owner=user, status=AnalysisJob.Status.PENDING)
+    tasks = ExtractionTaskFactory.create_batch(3, job=job, status=AnalysisTask.Status.PENDING)
+
+    with time_machine.travel("2025-01-15 14:30:00+00:00", tick=False) as traveller:
+        first_start = timezone.now()
+        for task in tasks:
+            # A worker loads the task, and through it the job, fresh from the database.
+            task = type(task).objects.get(pk=task.pk)
+            AnalysisTaskProcessor(task).start()
+            traveller.shift(60)
+
+    job.refresh_from_db()
+    assert job.status == AnalysisJob.Status.SUCCESS
+    assert job.started_at == first_start
+    last_task = type(tasks[-1]).objects.get(pk=tasks[-1].pk)
+    assert last_task.started_at == first_start + timedelta(seconds=120)

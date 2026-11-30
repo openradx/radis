@@ -151,10 +151,19 @@ class SubscriptionJob(AnalysisJob):
         self.queued_job_id = queued_job_id
         self.save()
 
+    def _send_job_finished_mail(self) -> None:
+        # The mail announces new reports. A refresh that went fine and added none has
+        # nothing to announce; a job that did not succeed still reports its status.
+        if self.status == self.Status.SUCCESS and not self.items.exists():
+            return
+        super()._send_job_finished_mail()
+
     def get_mail_context(self) -> dict:
+        # Only a count: mail travels over SMTP in clear text, so it must not carry
+        # anything about the reports themselves.
         return {
             "subscription": self.subscription,
-            "new_items": self.subscription.items.filter(created_at__gte=self.started_at),
+            "new_item_count": self.items.count(),
         }
 
 

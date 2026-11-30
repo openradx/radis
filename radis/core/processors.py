@@ -52,11 +52,14 @@ class AnalysisTaskProcessor:
         task.started_at = now
         task.message = ""
 
-        # When the first task is going to be processed then the
-        # status of the job switches from PENDING to IN_PROGRESS
+        # The job is PENDING before its first task and again between tasks (see
+        # update_job_state), so this branch runs once per task when they run one by one.
         if job.status == job.Status.PENDING:
             job.status = job.Status.IN_PROGRESS
-            job.started_at = timezone.now()
+            # Only the first task may stamp the start. Decided in the database, because
+            # another worker can have started a task of this job since `job` was loaded.
+            type(job).objects.filter(pk=job.pk, started_at__isnull=True).update(started_at=now)
+            job.refresh_from_db(fields=["started_at"])
             job.save()
 
         assert job.status == job.Status.IN_PROGRESS

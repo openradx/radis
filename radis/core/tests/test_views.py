@@ -6,6 +6,7 @@ from django.contrib.auth.models import Permission
 from django.contrib.messages import get_messages
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
 from radis.core.models import AnalysisJob, AnalysisTask
 from radis.extractions.factories import ExtractionJobFactory, ExtractionTaskFactory
@@ -590,7 +591,9 @@ def test_job_restart_staff_only(client: Client):
 def test_job_restart_staff_can_restart(client: Client):
     staff = UserFactory(is_staff=True)
     user = UserFactory()
-    job = ExtractionJobFactory(owner=user, status=AnalysisJob.Status.SUCCESS)
+    job = ExtractionJobFactory(
+        owner=user, status=AnalysisJob.Status.SUCCESS, started_at=timezone.now()
+    )
 
     client.force_login(staff)
 
@@ -602,6 +605,8 @@ def test_job_restart_staff_can_restart(client: Client):
     assert response.status_code == 302
     job.refresh_from_db()
     assert job.status == AnalysisJob.Status.PENDING
+    # A restart is a new run: its first task must be able to stamp the start again.
+    assert job.started_at is None
 
 
 @pytest.mark.django_db

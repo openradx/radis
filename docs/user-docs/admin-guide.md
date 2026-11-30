@@ -43,6 +43,8 @@ RADIS sends mail for finished jobs, account registrations awaiting approval, sub
 - `DJANGO_ADMIN_EMAIL`, `DJANGO_ADMIN_FULL_NAME`: Receive critical error reports and the "account awaiting approval" mails
 - `SUPPORT_EMAIL`: Shown to users as the address to contact for help
 
+Job and subscription mails carry no report or patient data: they state the job's status (a subscription mail also the number of new reports) and link back into RADIS, where the recipient has to log in. They do contain the name the user gave the extraction job or subscription.
+
 Subjects are prefixed with `[RADIS]`. To check the settings, run the `send_test_mail` management command (optionally with a recipient address; it defaults to `DJANGO_ADMIN_EMAIL`).
 
 ### Running Management Commands

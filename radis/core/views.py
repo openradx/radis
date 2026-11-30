@@ -287,6 +287,8 @@ class AnalysisJobRestartView(LoginRequiredMixin, UserPassesTestMixin, SingleObje
 
         job.status = AnalysisJob.Status.PENDING
         job.message = ""
+        # A restart is a new run, and the start is only stamped while it is empty.
+        job.started_at = None
         job.save()
 
         transaction.on_commit(lambda: job.delay())
