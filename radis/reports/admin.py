@@ -81,6 +81,8 @@ class LabelResultInline(admin.TabularInline):
 # fields, so a larger selection has to be split before the page is shown.
 WITHDRAW_MAX_REPORTS = 500
 
+WITHDRAWAL_FIELDS = ("withdrawn_at", "withdrawn_by", "withdrawal_reason")
+
 
 class WithdrawReportsForm(forms.Form):
     reason = forms.CharField(
@@ -112,8 +114,25 @@ class ReportAdmin(admin.ModelAdmin):
     # would scan the whole archive.
     search_fields = ("document_id__exact",)
     search_help_text = "Search by exact document ID."
-    readonly_fields = ("withdrawn_at", "withdrawn_by", "withdrawal_reason")
+    readonly_fields = WITHDRAWAL_FIELDS
     actions = ("withdraw_selected", "restore_selected")
+
+    def save_model(
+        self, request: HttpRequest, obj: Report, form: forms.ModelForm, change: bool
+    ) -> None:
+        if not change:
+            super().save_model(request, obj, form, change)
+            return
+        # The change view loaded the report before it validated the form. A full
+        # save() would write that copy's withdrawal state back over a withdraw or
+        # restore that another admin made in the meantime.
+        obj.save(
+            update_fields=[
+                field.name
+                for field in obj._meta.concrete_fields
+                if not (field.primary_key or field.generated or field.name in WITHDRAWAL_FIELDS)
+            ]
+        )
 
     def delete_model(self, request: HttpRequest, obj: Report) -> None:
         # Called when deleting a single report (from the admin form view)

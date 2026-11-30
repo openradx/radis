@@ -532,3 +532,31 @@ def test_update_keeps_a_withdrawal_made_after_the_report_was_loaded():
     assert report.body == "Corrected"
     assert report.is_withdrawn
     assert report.withdrawal_reason == "wrong patient"
+    # The view answers with the serializer's data.
+    assert serializer.data["withdrawn"] is True
+    assert serializer.data["withdrawal_reason"] == "wrong patient"
+
+
+@pytest.mark.django_db
+def test_update_keeps_a_restore_made_after_the_report_was_loaded():
+    group = GroupFactory.create()
+    report = ReportFactory.create(
+        document_id="doc-race-restore", language=LanguageFactory.create(code="en")
+    )
+    Report.objects.filter(pk=report.pk).update(
+        withdrawn_at=timezone.now(), withdrawal_reason="wrong patient"
+    )
+    loaded = Report.objects.get(pk=report.pk)
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=None, withdrawal_reason="")
+
+    serializer = ReportSerializer(
+        loaded, data=make_payload(document_id="doc-race-restore", group=group, body="Corrected")
+    )
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+
+    report.refresh_from_db()
+    assert report.body == "Corrected"
+    assert not report.is_withdrawn
+    assert serializer.data["withdrawn"] is False
+    assert serializer.data["withdrawal_reason"] == ""

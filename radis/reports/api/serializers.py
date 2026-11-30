@@ -123,6 +123,10 @@ class ReportSerializer(serializers.ModelSerializer):
             # validation, and a full save() would write its withdrawal state back
             # over a withdraw or restore an admin made in the meantime.
             report.save(update_fields=[*validated_data, "language", "updated_at"])
+            # The response is built from this instance, so it has to show the
+            # withdrawal as the database has it. Read after the save: its row
+            # lock keeps that state from changing until this transaction ends.
+            report.refresh_from_db(fields=self.Meta.read_only_fields)
 
             report.groups.set(groups)
 

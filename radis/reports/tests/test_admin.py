@@ -2,7 +2,7 @@ import re
 from datetime import timedelta
 
 import pytest
-from adit_radis_shared.accounts.factories import UserFactory
+from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from django.contrib.admin import helpers
 from django.contrib.auth.models import Permission
 from django.urls import reverse
@@ -26,6 +26,33 @@ def withdraw(report: Report, by=None, reason: str = "test reason") -> None:
     Report.objects.filter(pk=report.pk).update(
         withdrawn_at=timezone.now(), withdrawn_by=by, withdrawal_reason=reason
     )
+
+
+def report_form_data(report: Report, **changes) -> dict:
+    """What the admin's add and change forms post for a report like this one."""
+    return {
+        "document_id": report.document_id,
+        "language": report.language.pk,
+        "groups": [group.pk for group in report.groups.all()],
+        "pacs_aet": report.pacs_aet,
+        "pacs_name": report.pacs_name,
+        "pacs_link": report.pacs_link,
+        "patient_id": report.patient_id,
+        "patient_birth_date": report.patient_birth_date.isoformat(),
+        "patient_sex": report.patient_sex,
+        "study_description": report.study_description,
+        "study_datetime_0": report.study_datetime.date().isoformat(),
+        "study_datetime_1": "11:37:00",
+        "study_instance_uid": report.study_instance_uid,
+        "accession_number": report.accession_number,
+        "modalities": [modality.pk for modality in report.modalities.all()],
+        "body": report.body,
+        "metadata-TOTAL_FORMS": 0,
+        "metadata-INITIAL_FORMS": 0,
+        "label_results-TOTAL_FORMS": 0,
+        "label_results-INITIAL_FORMS": 0,
+        **changes,
+    }
 
 
 def post_action(client, action: str, reports: list[Report], **extra):
@@ -249,6 +276,47 @@ def test_change_form_shows_the_withdrawal_read_only(admin_client):
     assert 'name="withdrawal_reason"' not in content
     assert 'name="withdrawn_at_0"' not in content
     assert 'name="withdrawn_by"' not in content
+
+
+def test_change_form_save_keeps_a_withdrawal_made_after_the_report_was_loaded(
+    admin_client, admin_user, monkeypatch
+):
+    """The change view loads the report before it validates the form; another
+    admin can withdraw it in between, and saving the loaded copy must not undo that."""
+    report = create_report()
+    report.groups.add(GroupFactory.create())
+    load = reports_admin.ReportAdmin.get_object
+
+    def load_then_withdraw(self, request, object_id, from_field=None):
+        loaded = load(self, request, object_id, from_field)
+        withdraw(report, by=admin_user, reason="wrong patient")
+        return loaded
+
+    monkeypatch.setattr(reports_admin.ReportAdmin, "get_object", load_then_withdraw)
+    response = admin_client.post(
+        reverse("admin:reports_report_change", args=[report.pk]),
+        report_form_data(report, body="Corrected"),
+    )
+
+    assert response.status_code == 302
+    report.refresh_from_db()
+    assert report.body == "Corrected"
+    assert report.is_withdrawn
+    assert report.withdrawn_by == admin_user
+    assert report.withdrawal_reason == "wrong patient"
+
+
+def test_add_form_creates_a_report(admin_client):
+    existing = create_report()
+    existing.groups.add(GroupFactory.create())
+
+    response = admin_client.post(
+        reverse("admin:reports_report_add"),
+        report_form_data(existing, document_id="added-in-admin"),
+    )
+
+    assert response.status_code == 302
+    assert Report.objects.filter(document_id="added-in-admin").exists()
 
 
 def test_staff_without_change_permission_cannot_withdraw_or_restore(client):
