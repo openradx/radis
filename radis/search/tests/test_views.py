@@ -1,4 +1,5 @@
 import time
+from html.parser import HTMLParser
 from unittest.mock import Mock, patch
 
 import pytest
@@ -6,9 +7,16 @@ from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from django.test import Client
 
 from radis.reports.factories import LanguageFactory, ModalityFactory, ReportFactory
-from radis.search.forms import QUERY_MAX_LENGTH
-from radis.search.site import ReportDocument, Search, SearchProvider, SearchResult
-from radis.search.utils.query_parser import MAX_NESTING_DEPTH
+from radis.search.site import (
+    FullTextSearch,
+    ReportDocument,
+    Search,
+    SearchProvider,
+    SearchResult,
+    SemanticSearch,
+    SemanticSearchUnavailable,
+)
+from radis.search.utils.query_parser import MAX_NESTING_DEPTH, QueryParser
 
 
 def create_test_user_with_active_group():
@@ -224,44 +232,40 @@ def test_search_view_query_with_fixes(client: Client):
         max_results=1000,
     )
 
-    with (
-        patch("radis.search.views.search_provider", test_provider),
-        patch("radis.search.forms.QueryParser") as mock_form_parser,
-        patch("radis.search.views.QueryParser") as mock_parser,
-    ):
-        # The form parses the query; the view only unparses the fixed tree.
-        mock_parser_instance = Mock()
-        mock_form_parser.return_value = mock_parser_instance
+    with patch("radis.search.views.search_provider", test_provider):
+        with patch("radis.search.views.QueryParser") as mock_parser:
+            mock_parser_instance = Mock()
+            mock_parser.return_value = mock_parser_instance
 
-        mock_query_node = Mock()
-        mock_parser_instance.parse.return_value = (
-            mock_query_node,
-            ["Fixed typo: 'teh' -> 'the'"],
-        )
-        mock_parser.unparse.return_value = "the brain"
+            mock_query_node = Mock()
+            mock_parser_instance.parse.return_value = (
+                mock_query_node,
+                ["Fixed typo: 'teh' -> 'the'"],
+            )
+            mock_parser.unparse.return_value = "the brain"
 
-        search_params = {
-            "query": "teh brain",
-        }
+            search_params = {
+                "query": "teh brain",
+            }
 
-        response = client.get("/search/", search_params)
-        assert response.status_code == 200
-        assert "form" in response.context
+            response = client.get("/search/", search_params)
+            assert response.status_code == 200
+            assert "form" in response.context
 
-        assert "fixed_query" in response.context
-        assert response.context["fixed_query"] == "the brain"
+            assert "fixed_query" in response.context
+            assert response.context["fixed_query"] == "the brain"
 
-        # Verify search was executed and returned results
-        assert "documents" in response.context
-        assert (
-            response.context["total_count"] == 0
-        )  # This test uses a provider that returns 0 results
+            # Verify search was executed and returned results
+            assert "documents" in response.context
+            assert (
+                response.context["total_count"] == 0
+            )  # This test uses a provider that returns 0 results
 
-        # Verify that QueryParser was called with the original query
-        mock_parser_instance.parse.assert_called_once_with("teh brain")
+            # Verify that QueryParser was called with the original query
+            mock_parser_instance.parse.assert_called_once_with("teh brain")
 
-        # Verify that unparse was called to generate the fixed query
-        mock_parser.unparse.assert_called_once_with(mock_query_node)
+            # Verify that unparse was called to generate the fixed query
+            mock_parser.unparse.assert_called_once_with(mock_query_node)
 
 
 @pytest.mark.django_db
@@ -334,18 +338,12 @@ def test_search_view_form_validation_errors(client: Client):
 
 
 @pytest.mark.django_db
-def test_search_view_returns_200_when_embedding_model_unset(client: Client, settings):
-    """SearchView returns 200 via FTS-only fallback when EMBEDDINGS_MODEL is unset."""
-    from django.conf import settings as django_settings
-
-    settings.EMBEDDINGS_MODEL = None
-    settings.MIDDLEWARE = [
-        m for m in django_settings.MIDDLEWARE if "debug_toolbar" not in m.lower()
-    ]
-    user = create_test_user_with_active_group()
-    client.force_login(user)
-    response = client.get("/search/?query=pneumothorax")
+def test_the_plain_page_renders_without_the_capability(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty(), semantic=False)):
+        response = client.get("/search/", {"query": "pneumothorax"})
     assert response.status_code == 200
+    assert "mode" not in response.context["form"].fields
 
 
 @pytest.mark.django_db
@@ -375,34 +373,691 @@ def test_search_view_threads_selected_labels_into_filters(client: Client) -> Non
 
 
 @pytest.mark.django_db
-def test_search_view_rejects_deeply_nested_query_with_form_error(client: Client):
+def test_summaries_are_autoescaped_unless_the_provider_marks_them_safe(client: Client):
+    from django.utils.safestring import mark_safe
+
     user = create_test_user_with_active_group()
     client.force_login(user)
+    report = ReportFactory.create(document_id="ESC_1", language=LanguageFactory.create(code="en"))
 
-    depth = MAX_NESTING_DEPTH + 2
-    search_params = {"query": "(" * depth + "a" + ")" * depth}
+    def document(summary):
+        return ReportDocument(
+            relevance=0.5,
+            document_id=report.document_id,
+            pacs_name=report.pacs_name,
+            pacs_link=report.pacs_link,
+            patient_age=report.patient_age,
+            patient_sex=report.patient_sex,
+            study_description=report.study_description,
+            modalities=["CT"],
+            summary=summary,
+        )
 
-    with patch("radis.search.views.search_provider", create_test_search_provider()):
-        start = time.perf_counter()
-        response = client.get("/search/", search_params)
-        assert time.perf_counter() - start < 1.0
+    def mock_search(request):
+        documents = [document("<b>plain</b>"), document(mark_safe("<em>safe</em>"))]
+        return SearchResult(total_count=2, total_relation="exact", documents=documents)
 
-    assert response.status_code == 200
-    assert "documents" not in response.context
-    assert "nested" in response.context["form"].errors["query"][0]
-    assert "nested" in response.content.decode()
+    provider = SearchProvider(name="Escaping", search=mock_search, max_results=1000)
+    with patch("radis.search.views.search_provider", provider):
+        response = client.get("/search/", {"query": "chest"})
+
+    content = response.content.decode()
+    assert "&lt;b&gt;plain&lt;/b&gt;" in content
+    assert "<em>safe</em>" in content
+
+
+def _document(
+    report, *, relevance: float | None = 0.5, similarity=None, score=0.0, summary="Summary"
+):
+    return ReportDocument(
+        relevance=relevance,
+        document_id=report.document_id,
+        pacs_name=report.pacs_name,
+        pacs_link=report.pacs_link,
+        patient_age=report.patient_age,
+        patient_sex=report.patient_sex,
+        study_description=report.study_description,
+        modalities=["CT"],
+        summary=summary,
+    )._replace(similarity=similarity, score=score)
+
+
+def _text(response) -> str:
+    """The rendered page with whitespace collapsed, so phrases split across template
+    lines can be asserted as one string."""
+    return " ".join(response.content.decode().split())
+
+
+class _StartTags(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[tuple[str, dict[str, str | None]]] = []
+
+    def handle_starttag(self, tag, attrs) -> None:
+        self.tags.append((tag, dict(attrs)))
+
+
+def _element(response, tag: str, **attrs: str) -> dict[str, str | None]:
+    """The attributes of the one ``tag`` element on the page carrying ``attrs``, with
+    their values unescaped, so assertions ignore attribute order and line breaks."""
+    parser = _StartTags()
+    parser.feed(response.content.decode())
+    return _one(parser.tags, tag, **attrs)
+
+
+def _one(tags, tag: str, **attrs: str) -> dict[str, str | None]:
+    found = [a for t, a in tags if t == tag and attrs.items() <= a.items()]
+    assert len(found) == 1, found
+    return found[0]
+
+
+# Elements without an end tag, which therefore enclose nothing.
+_VOID_ELEMENTS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "wbr"}
+
+
+class _Subtrees(HTMLParser):
+    """The start tags nested inside each ``tag`` element carrying ``attrs``."""
+
+    def __init__(self, tag: str, attrs: dict[str, str]) -> None:
+        super().__init__()
+        self.tag = tag
+        self.attrs = attrs
+        self.subtrees: list[list[tuple[str, dict[str, str | None]]]] = []
+        self.depth = 0  # elements open inside the current match, the match included
+
+    def handle_starttag(self, tag, attrs) -> None:
+        found = dict(attrs)
+        if self.depth:
+            self.subtrees[-1].append((tag, found))
+        elif tag == self.tag and self.attrs.items() <= found.items():
+            self.subtrees.append([])
+        else:
+            return
+        if tag not in _VOID_ELEMENTS:
+            self.depth += 1
+
+    def handle_endtag(self, tag) -> None:
+        if self.depth and tag not in _VOID_ELEMENTS:
+            self.depth -= 1
+
+
+def _inside(response, tag: str, **attrs: str) -> list[tuple[str, dict[str, str | None]]]:
+    """The start tags nested in the one ``tag`` element on the page carrying ``attrs``."""
+    parser = _Subtrees(tag, attrs)
+    parser.feed(response.content.decode())
+    assert len(parser.subtrees) == 1, parser.subtrees
+    return parser.subtrees[0]
+
+
+def _provider(
+    result: SearchResult,
+    *,
+    semantic: bool = True,
+    captured: dict | None = None,
+    raises: Exception | None = None,
+    semantic_wait: float = 0.0,
+):
+    def search(request):
+        if captured is not None:
+            captured["request"] = request
+        if raises is not None:
+            raise raises
+        return result
+
+    return SearchProvider(
+        name="Stub",
+        search=search,
+        max_results=1000,
+        semantic=semantic,
+        semantic_wait=lambda: semantic_wait,
+    )
+
+
+def _empty() -> SearchResult:
+    return SearchResult(total_count=0, total_relation="exact", documents=[])
+
+
+@pytest.fixture
+def two_reports(db):
+    language = LanguageFactory.create(code="en")
+    return [
+        ReportFactory.create(document_id=f"MODE_{i}", language=language, pacs_link="http://pacs")
+        for i in (1, 2)
+    ]
 
 
 @pytest.mark.django_db
-def test_search_view_rejects_overlong_query_with_form_error(client: Client):
+def test_mode_fields_exist_only_with_the_capability(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty(), semantic=True)):
+        with_fields = client.get("/search/").context["form"].fields
+    with patch("radis.search.views.search_provider", _provider(_empty(), semantic=False)):
+        without = client.get("/search/").context["form"].fields
+    assert "mode" in with_fields and "description" in with_fields
+    assert "mode" not in without and "description" not in without
+
+
+@pytest.mark.django_db
+def test_semantic_mode_builds_a_semantic_search_and_ignores_the_keywords(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        response = client.get(
+            "/search/",
+            {"mode": "semantic", "description": "free  air", "query": "ignored"},
+        )
+    assert response.status_code == 200
+    request = captured["request"]
+    assert isinstance(request, SemanticSearch)
+    assert request.text == "free air"
+    assert response.context["semantic_mode"] is True
+
+
+@pytest.mark.django_db
+def test_full_text_mode_builds_a_full_text_search_and_ignores_a_description(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        response = client.get("/search/", {"query": "chest", "description": "free air"})
+    request = captured["request"]
+    assert isinstance(request, FullTextSearch)
+    assert QueryParser.unparse(request.query) == "chest"
+    assert response.context["semantic_mode"] is False
+
+
+@pytest.mark.django_db
+def test_semantic_mode_without_a_description_shows_the_notice(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        response = client.get("/search/", {"mode": "semantic", "query": "chest"})
+    assert "request" not in captured
+    assert response.context["mode_notice"] == "Semantic mode needs a description."
+    assert "documents" not in response.context
+
+
+@pytest.mark.django_db
+def test_a_blank_description_in_semantic_mode_shows_the_notice(client: Client):
+    """Whitespace collapses to nothing in the form, so it never reaches the provider,
+    whose request type rejects a blank text."""
+    client.force_login(create_test_user_with_active_group())
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        response = client.get("/search/", {"mode": "semantic", "description": "  \n "})
+    assert response.status_code == 200
+    assert "request" not in captured
+    assert response.context["mode_notice"] == "Semantic mode needs a description."
+
+
+@pytest.mark.django_db
+def test_semantic_url_without_the_capability_runs_full_text(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    captured: dict = {}
+    provider = _provider(_empty(), semantic=False, captured=captured)
+    with patch("radis.search.views.search_provider", provider):
+        response = client.get(
+            "/search/", {"mode": "semantic", "description": "x", "query": "chest"}
+        )
+    assert response.status_code == 200
+    assert isinstance(captured["request"], FullTextSearch)
+
+
+@pytest.mark.django_db
+def test_page_beyond_a_short_semantic_list_is_clamped(client: Client, two_reports):
+    client.force_login(create_test_user_with_active_group())
+    result = SearchResult(total_count=2, total_relation="exact", documents=[])
+    with patch("radis.search.views.search_provider", _provider(result)):
+        response = client.get("/search/", {"mode": "semantic", "description": "x", "page": "3"})
+    assert response.status_code == 200
+    assert response.context["page_obj"].number == 1
+
+
+@pytest.mark.django_db
+def test_full_text_count_line(client: Client, two_reports):
+    client.force_login(create_test_user_with_active_group())
+    documents = [_document(r) for r in two_reports]
+    result = SearchResult(total_count=2, total_relation="exact", documents=documents)
+    with patch("radis.search.views.search_provider", _provider(result)):
+        response = client.get("/search/", {"query": "chest"})
+    assert "2 reports found" in _text(response)
+
+
+@pytest.mark.django_db
+def test_a_full_text_search_without_hits_says_so(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty())):
+        response = client.get("/search/", {"query": "chest"})
+    content = _text(response)
+    assert "0 reports found" in content
+    assert "No results found" in content
+
+
+@pytest.mark.django_db
+def test_result_numbers_continue_on_later_pages(client: Client, two_reports):
+    client.force_login(create_test_user_with_active_group())
+    result = SearchResult(
+        total_count=2, total_relation="exact", documents=[_document(two_reports[1])]
+    )
+    params = {"query": "chest", "page": "2", "per_page": "1"}
+    with patch("radis.search.views.search_provider", _provider(result)):
+        response = client.get("/search/", params)
+    assert "Result: #2" in _text(response)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["fulltext", "semantic"])
+def test_a_hit_shows_its_position_but_not_the_value_that_ranked_it(
+    client: Client, two_reports, mode
+):
+    client.force_login(create_test_user_with_active_group())
+    if mode == "semantic":
+        params = {"mode": "semantic", "description": "free air"}
+        documents = [
+            _document(r, relevance=None, similarity=0.829, score=0.829) for r in two_reports
+        ]
+    else:
+        params = {"query": "chest"}
+        documents = [_document(r, relevance=0.317, score=0.317) for r in two_reports]
+    result = SearchResult(total_count=2, total_relation="exact", documents=documents)
+    with patch("radis.search.views.search_provider", _provider(result)):
+        response = client.get("/search/", params)
+    content = _text(response)
+    assert "Result: #1" in content
+    assert "Result: #2" in content
+    assert "Full-text rank" not in content
+    assert "Similarity:" not in content
+    assert "0.317" not in content
+    assert "0.829" not in content
+
+
+@pytest.mark.django_db
+def test_count_line_when_capped(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    result = SearchResult(total_count=10000, total_relation="at_least", documents=[])
+    with patch("radis.search.views.search_provider", _provider(result)):
+        response = client.get("/search/", {"query": "chest"})
+    assert "More than 10000 reports found" in _text(response)
+
+
+@pytest.mark.django_db
+def test_semantic_zero_hits(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty())):
+        response = client.get("/search/", {"mode": "semantic", "description": "free air"})
+    content = _text(response)
+    assert "No reports similar to your description" in content
+    assert "No results found" not in content
+
+
+@pytest.mark.django_db
+def test_an_unavailable_semantic_search_shows_only_the_notice(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    provider = _provider(_empty(), raises=SemanticSearchUnavailable("down"))
+    with patch("radis.search.views.search_provider", provider):
+        response = client.get("/search/", {"mode": "semantic", "description": "free air"})
+    content = _text(response)
+    assert "Semantic search is unavailable right now." in content
+    assert "rate limited" not in content
+    assert "documents" not in response.context
+    assert "most similar to your description" not in content
+    assert "No results found" not in content
+    # An empty result's count line would read "No reports similar to your description".
+    assert "similar to your description" not in content
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "retry_after, wait",
+    [(40.0, "about 40 seconds"), (0.3, "about 1 second"), (150.0, "about 3 minutes")],
+)
+def test_a_rate_limited_semantic_search_names_the_wait(client: Client, retry_after, wait):
+    client.force_login(create_test_user_with_active_group())
+    failure = SemanticSearchUnavailable("429", retry_after=retry_after)
+    with patch("radis.search.views.search_provider", _provider(_empty(), raises=failure)):
+        response = client.get("/search/", {"mode": "semantic", "description": "free air"})
+    content = _text(response)
+    assert f"Semantic search is rate limited right now. Try again in {wait}." in content
+    assert "documents" not in response.context
+
+
+@pytest.mark.django_db
+def test_the_semantic_option_is_disabled_while_the_gate_is_closed(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty(), semantic_wait=40.0)):
+        closed = client.get("/search/")
+    with patch("radis.search.views.search_provider", _provider(_empty(), semantic_wait=0.0)):
+        opened = client.get("/search/")
+    assert "disabled" in _element(closed, "option", value="semantic")
+    assert "Semantic search is rate limited right now. Try again in about 40 seconds." in _text(
+        closed
+    )
+    assert "disabled" not in _element(opened, "option", value="semantic")
+    assert "rate limited" not in _text(opened)
+
+
+@pytest.mark.django_db
+def test_a_semantic_page_during_the_wait_keeps_its_option_enabled(client: Client):
+    """Browsers leave a disabled selected option out of the submission, so the page a
+    rate-limited semantic search lands on keeps its option: resubmitting it reaches the
+    gate again and gets the same notice instead of an empty full-text search."""
+    client.force_login(create_test_user_with_active_group())
+    failure = SemanticSearchUnavailable("429", retry_after=40.0)
+    provider = _provider(_empty(), raises=failure, semantic_wait=40.0)
+    with patch("radis.search.views.search_provider", provider):
+        response = client.get("/search/", {"mode": "semantic", "description": "free air"})
+    option = _element(response, "option", value="semantic")
+    assert "selected" in option
+    assert "disabled" not in option
+    assert "Semantic search is rate limited right now. Try again in about 40 seconds." in _text(
+        response
+    )
+
+
+@pytest.mark.django_db
+def test_a_full_text_search_runs_while_the_gate_is_closed(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    captured: dict = {}
+    provider = _provider(_empty(), captured=captured, semantic_wait=40.0)
+    with patch("radis.search.views.search_provider", provider):
+        response = client.get("/search/", {"query": "chest"})
+    assert isinstance(captured["request"], FullTextSearch)
+    assert "0 reports found" in _text(response)
+
+
+@pytest.mark.django_db
+def test_info_card_explains_the_modes_only_with_the_capability(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty(), semantic=True)):
+        with_modes = _text(client.get("/search/"))
+    with patch("radis.search.views.search_provider", _provider(_empty(), semantic=False)):
+        without = _text(client.get("/search/"))
+    assert (
+        "A minus sign does not exclude" in with_modes and "A minus sign does not exclude" in without
+    )
+    assert "Choose a mode in the search bar" in with_modes
+    assert "Choose a mode in the search bar" not in without
+    not_rule = (
+        "NOT in front of a term means that the term or phrase must not be present. "
+        "A minus sign does not exclude."
+    )
+    assert not_rule in with_modes and not_rule in without
+
+
+@pytest.mark.django_db
+def test_page_sizes_are_offered(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty())):
+        response = client.get("/search/", {"query": "chest"})
+    assert response.context["page_sizes"] == [10, 25, 50]
+
+
+@pytest.mark.django_db
+def test_a_field_error_is_shown_with_the_field_name(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty())):
+        response = client.get("/search/", {"query": "a" * 201})
+    assert response.status_code == 200
+    content = _text(response)
+    assert "Query: Ensure this value has at most 200 characters (it has 201)." in content
+    assert 'class="alert alert-danger' in content
+
+
+@pytest.mark.django_db
+def test_an_invalid_age_is_a_form_error_on_the_page(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        response = client.get("/search/", {"query": "chest", "age_from": "-1"})
+    assert response.status_code == 200
+    assert "request" not in captured
+    content = _text(response)
+    assert "Age from: Ensure this value is greater than or equal to 0." in content
+    assert 'class="alert alert-danger' in content
+
+
+@pytest.mark.django_db
+def test_a_non_field_error_is_shown(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty())):
+        response = client.get("/search/", {"query": "chest", "age_from": "80", "age_till": "30"})
+    assert response.status_code == 200
+    assert "Age from must be less than age till" in _text(response)
+
+
+@pytest.mark.django_db
+def test_no_page_names_a_similarity_cutoff(client: Client, two_reports):
+    client.force_login(create_test_user_with_active_group())
+    documents = [_document(r, relevance=None, similarity=0.7, score=0.7) for r in two_reports]
+    result = SearchResult(total_count=2, total_relation="exact", documents=documents)
+    with patch("radis.search.views.search_provider", _provider(result)):
+        start = _text(client.get("/search/"))
+        semantic = _text(client.get("/search/", {"mode": "semantic", "description": "free air"}))
+    assert "The 2 reports most similar to your description" in semantic
+    for content in (start, semantic):
+        assert "Minimum similarity" not in content
+        assert "similarity at least" not in content
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "params, notice",
+    [
+        ({"mode": "semantic", "query": "chest"}, "Semantic mode needs a description."),
+        # Full-text mode without keywords shows the card alone, whatever else is given.
+        ({"description": "free air"}, None),
+        ({}, None),
+    ],
+)
+def test_a_notice_renders_above_the_info_card(client: Client, params, notice):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty())):
+        response = client.get("/search/", params)
+    content = _text(response)
+    assert "Search Info" in content
+    if notice is None:
+        assert "mode_notice" not in response.context
+        assert "alert-info" not in content
+    else:
+        assert content.index(notice) < content.index("Search Info")
+
+
+def _capability_page(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty())):
+        return client.get("/search/")
+
+
+@pytest.mark.django_db
+def test_enter_in_the_description_submits_and_shift_enter_does_not(client: Client):
+    textarea = _element(_capability_page(client), "textarea", id="id_description")
+    assert textarea["@keydown.enter"] == (
+        "if (!$event.shiftKey) { $event.preventDefault(); $el.form.requestSubmit() }"
+    )
+    # Alpine 3.15 has no .exact modifier: it reads it as a second key name, so a
+    # handler carrying it never fires.
+    assert not any(".exact" in name for name in textarea)
+
+
+@pytest.mark.django_db
+def test_the_description_has_an_accessible_name(client: Client):
+    textarea = _element(_capability_page(client), "textarea", id="id_description")
+    assert textarea["aria-label"] == "Description of the reports you are looking for"
+
+
+@pytest.mark.django_db
+def test_each_mode_shows_its_own_row_and_disables_the_other(client: Client):
+    """Hidden and disabled, the inactive row keeps its value for the switch back but is
+    never submitted, so the URL carries only the active mode's field."""
+    page = _capability_page(client)
+
+    keyword_row = {"x-show": "mode !== 'semantic'"}
+    # The server-rendered default row stays visible without JavaScript.
+    assert "x-cloak" not in _element(page, "div", **keyword_row)
+    keyword_tags = _inside(page, "div", **keyword_row)
+    query = _one(keyword_tags, "input", name="query")
+    assert query[":disabled"] == "mode === 'semantic'"
+    assert query["aria-label"] == "Search terms"
+    clear = _one(keyword_tags, "button", **{"@click": "clearQuery()"})
+    assert clear[":disabled"] == "mode === 'semantic'"
+    assert clear["aria-label"] == "Clear search terms"
+    assert _one(keyword_tags, "button", type="submit")["aria-label"] == "Search"
+
+    description_row = _element(page, "div", id="description_row")
+    assert description_row["x-show"] == "mode === 'semantic'"
+    assert "x-cloak" in description_row
+    description_tags = _inside(page, "div", id="description_row")
+    textarea = _one(description_tags, "textarea", name="description")
+    assert textarea[":disabled"] == "mode !== 'semantic'"
+    assert _one(description_tags, "button", type="submit")["aria-label"] == "Search"
+
+    # The select sits beside the rows, outside both input groups.
+    select = _element(page, "select", name="mode")
+    assert select["aria-label"] == "Search mode"
+    assert select["x-model.fill"] == "mode"
+    assert not any(tag == "select" for tag, _ in keyword_tags + description_tags)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "params, request_type",
+    [
+        ({"mode": "semantic", "description": "free air", "query": "a" * 201}, SemanticSearch),
+        ({"query": "chest", "description": "a" * 1001}, FullTextSearch),
+    ],
+    ids=["semantic", "full-text"],
+)
+def test_an_invalid_inactive_field_does_not_stop_the_search(client: Client, params, request_type):
+    client.force_login(create_test_user_with_active_group())
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        response = client.get("/search/", params)
+    assert response.status_code == 200
+    assert isinstance(captured["request"], request_type)
+    assert "alert-danger" not in _text(response)
+
+
+@pytest.mark.django_db
+def test_a_filter_error_is_shown_once(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    with patch("radis.search.views.search_provider", _provider(_empty())):
+        response = client.get("/search/", {"query": "chest", "age_from": "-1"})
+    assert _text(response).count("Ensure this value is greater than or equal to 0.") == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"per_page": "0"},
+        {"per_page": "-5"},
+        {"per_page": "abc"},
+        {"per_page": "1000"},
+        {"page": "0"},
+        {"page": "-1"},
+        {"page": "abc"},
+        {"age_from": "-1"},
+        {"age_till": "121"},
+        {"age_from": "abc", "age_till": "60"},
+    ],
+)
+def test_search_view_tolerates_invalid_url_parameters(client: Client, params: dict[str, str]):
+    """Hand-edited pagination and filter parameters never produce a server error."""
     user = create_test_user_with_active_group()
     client.force_login(user)
 
-    search_params = {"query": "a" * (QUERY_MAX_LENGTH + 1)}
-
     with patch("radis.search.views.search_provider", create_test_search_provider()):
-        response = client.get("/search/", search_params)
+        response = client.get("/search/", {"query": "test query", **params})
 
     assert response.status_code == 200
-    assert "documents" not in response.context
-    assert f"at most {QUERY_MAX_LENGTH} characters" in response.content.decode()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("per_page", "expected_limit"),
+    [
+        (None, 25),
+        ("abc", 25),
+        ("0", 1),
+        ("-5", 1),
+        ("50", 50),
+        ("1000", 100),
+    ],
+)
+def test_search_view_clamps_page_size(
+    client: Client, per_page: str | None, expected_limit: int
+) -> None:
+    """per_page is clamped to 1..100; an absent or non-numeric value uses the default."""
+    user = create_test_user_with_active_group()
+    client.force_login(user)
+
+    captured: dict[str, Search] = {}
+
+    def capturing_search(search: Search) -> SearchResult:
+        captured["search"] = search
+        return SearchResult(total_count=0, total_relation="exact", documents=[])
+
+    provider = SearchProvider(name="Capturing", search=capturing_search, max_results=1000)
+    params = {"query": "chest"} if per_page is None else {"query": "chest", "per_page": per_page}
+
+    with patch("radis.search.views.search_provider", provider):
+        response = client.get("/search/", params)
+
+    assert response.status_code == 200
+    assert captured["search"].limit == expected_limit
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"age_from": "-1"}, "Ensure this value is greater than or equal to 0."),
+        ({"age_till": "121"}, "Ensure this value is less than or equal to 120."),
+        ({"age_from": "abc"}, "Enter a whole number."),
+    ],
+)
+def test_search_view_shows_age_field_errors(
+    client: Client, params: dict[str, str], message: str
+) -> None:
+    """An invalid age is reported on the page, not silently swallowed."""
+    user = create_test_user_with_active_group()
+    client.force_login(user)
+
+    with patch("radis.search.views.search_provider", create_test_search_provider()):
+        response = client.get("/search/", {"query": "test query", **params})
+
+    assert response.status_code == 200
+    assert message in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_a_query_nested_too_deeply_is_a_form_error_on_the_page(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    depth = MAX_NESTING_DEPTH + 1
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        start = time.perf_counter()
+        response = client.get("/search/", {"query": "(" * depth + "a" + ")" * depth})
+        elapsed = time.perf_counter() - start
+    assert response.status_code == 200
+    assert elapsed < 1.0
+    assert "request" not in captured
+    content = _text(response)
+    assert f"Query: Parentheses are nested {depth} levels deep" in content
+    assert 'class="alert alert-danger' in content
+
+
+@pytest.mark.django_db
+def test_semantic_mode_ignores_a_query_nested_too_deeply(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    depth = MAX_NESTING_DEPTH + 1
+    params = {
+        "mode": "semantic",
+        "description": "free air",
+        "query": "(" * depth + "a" + ")" * depth,
+    }
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        response = client.get("/search/", params)
+    assert response.status_code == 200
+    assert isinstance(captured["request"], SemanticSearch)
+    assert "alert-danger" not in _text(response)

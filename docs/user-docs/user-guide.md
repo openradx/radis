@@ -8,7 +8,7 @@ RADIS acts as a centralized repository for radiology reports, providing powerful
 
 1. **Reports are stored** with structured metadata (patient info, study details, modalities, etc.)
 2. **You search** using natural language queries with optional filters
-3. **RADIS processes** your query with full-text search, combined with semantic (meaning-based) search when your administrator has configured it
+3. **RADIS processes** your query with full-text search by default, or, when your administrator has configured it, with a semantic search that finds the reports whose meaning is closest to your description
 4. **You receive** ranked results matching your criteria
 5. **You organize** reports into collections, add notes, and subscribe to searches
 6. **AI assists you** by labeling reports, extracting structured data, and answering questions about a report
@@ -31,9 +31,10 @@ After logging in, the menu at the top of every page leads to these sections:
 The search feature is the core of RADIS, allowing you to find relevant reports quickly:
 
 1. Navigate to the "Search" section
-2. Enter your search query in the search box
-3. Apply filters as needed on the right-hand side
-4. Review the search results
+2. Choose the mode in the search bar: Full-text (the default) or Semantic (offered when your administrator has configured an embedding model)
+3. Enter your keywords (full-text) or describe the reports you are looking for (semantic)
+4. Apply filters as needed on the right-hand side
+5. Review the search results
 
 #### Search Syntax
 
@@ -44,13 +45,17 @@ The search feature is the core of RADIS, allowing you to find relevant reports q
 - **Phrases**: Use quotes for exact matches (e.g., `"lung cancer"`)
 - **Grouping**: Use parentheses to combine operators (e.g., `(fracture OR lesion) NOT metastasis`)
 
-Operators must be written in capital letters; `or`, `and`, and `not` in lowercase are treated as ordinary search terms. A minus sign in front of a term does not exclude it, wildcards such as `pneumo*` are not supported (the `*` is dropped), and `field:value` syntax is not supported — the whole `field:value` token is removed; use the filters instead. A query is required (filters alone do not search). It may be at most 200 characters long and may nest parentheses at most 10 levels deep; a longer or more deeply nested query is not run, and the reason is shown under the search box.
+Operators must be written in capital letters; `or`, `and`, and `not` in lowercase are treated as ordinary search terms. A minus sign in front of a term does not exclude it, wildcards such as `pneumo*` are not supported (the `*` is dropped), and `field:value` syntax is not supported — the whole `field:value` token is removed; use the filters instead. In full-text mode a query is required (filters alone do not search) and may be at most 200 characters long, with parentheses nested at most 10 levels deep; a description may be at most 1,000 characters. A query over either limit is not run and not repaired; the reason is shown above the results.
 
 If your query contains mistakes such as unbalanced quotes or parentheses, unsupported characters, or stray operators, RADIS repairs it and shows a "Fixed invalid query" notice above the results with the query it actually ran.
 
 #### Semantic Search
 
-When your administrator has configured an embedding model, every search combines classic keyword matching with semantic search, which also finds reports that describe the same thing in different words. This happens automatically; there is no switch to turn it on or off. Each result shows the scores that determined its ranking.
+When your administrator has configured an embedding model, the search bar offers two modes. **Full-text** finds exactly the reports that contain your keywords and highlights them. **Semantic** swaps the keyword box for a description box: describe the reports you are looking for, and the result is the list of reports whose meaning is closest to your description, in similarity order, without highlighting. Operators, quotes and NOT have no special meaning in a description. What you typed in either box stays there while you switch modes on the page; a search submits only the box of the selected mode, and the result page shows only that one.
+
+Reports imported recently may not be embedded yet and do not appear in semantic mode until they are. If the embedding service is unavailable, semantic mode says so and shows no list; full-text search does not depend on it.
+
+The description travels in the page address like the keywords and appears in your browser history and in server logs, so do not type patient identifiers into it.
 
 #### Available Filters
 
@@ -60,13 +65,13 @@ When your administrator has configured an embedding model, every search combines
 - **Study Date**: Filter by date range (from/till)
 - **Study Description**: Filter by study description (partial match)
 - **Patient Sex**: All, Male, or Female
-- **Age Range**: Filter by patient age using the range slider (in steps of 10 years)
+- **Age Range**: Filter by patient age using the range slider
 
 Use "Reset filters" to clear all filters at once.
 
 #### Search Results
 
-Each result shows the patient age and sex, modalities, study description and the scores that determined its rank, followed by a highlighted excerpt of the report. Click "Show full report" to read the entire text. Results are paginated; the page size can be changed below the list. Each result panel has buttons to open the report details, add the report to a collection, add a note, start a chat about the report, and open the study in your PACS viewer.
+Each result shows its position in the list, the patient age and sex, modalities and study description. Full-text results show a highlighted excerpt, semantic results the opening of the report. Click "Show full report" to read the entire text. Results are paginated; the page size can be changed below the list. Each result panel has buttons to open the report details, add the report to a collection, add a note, start a chat about the report, and open the study in your PACS viewer.
 
 The report details page shows all metadata of a report (document ID, patient, study, accession number, modalities, additional metadata), its labels, and the full text. The arrows next to the Patient ID open a list of the same patient's earlier reports, later reports, or all reports.
 
@@ -75,7 +80,7 @@ The report details page shows all metadata of a report (document ID, patient, st
 Administrators can define labels (e.g. "Pulmonary nodule" or "Fracture") that RADIS assigns to reports automatically using AI. Each label is classified as Present, Likely, or Possible when the report supports it; reports where the label is absent or not mentioned carry no badge.
 
 - Labels appear as badges on the report detail page, grouped by their label group. Hover over a badge to see whether the finding is Present, Likely, or Possible
-- A greyed-out badge means the report or the label definition changed since the label was assigned. A changed report is re-labeled by the next nightly run; a changed label definition is only refreshed when an administrator runs a backfill
+- A greyed-out badge means the report or the label definition (its name, description or group) changed since the label was assigned. A changed report is re-labeled by the next nightly run; a changed label definition is only refreshed when an administrator runs a backfill
 - Use the **Labels** filter in the search to find all reports carrying a label. Selecting several labels finds reports that carry any of them
 
 Labels cannot be edited by users. If a label seems wrong or missing, contact your administrator.
@@ -113,11 +118,13 @@ Set up subscriptions to be notified when new reports match your criteria. RADIS 
 3. Enter a **Name** for the subscription
 4. Narrow down the reports with the filters on the right: Patient ID, Language, Modalities, Study Description, Patient Sex, and Age Range
 5. Optionally add up to three **Filter Questions**. Each is a yes/no question about the report (e.g. "Does the report describe a new pulmonary nodule?") together with the answer that should be accepted (Yes or No). A report only enters your inbox when the AI's answer to every question matches
-6. Optionally add up to ten **Extraction Fields** to have data extracted from every matching report. Each field has a Name, a Description telling the AI what to extract, and an Output Type (Text, Numeric, Boolean, or Selection with a fixed list of options). Use the `[ ]` toggle next to the type to collect multiple values per report
+6. Optionally add up to ten **Extraction Fields** to have data extracted from every matching report. Each field has a Name (same rules as for extraction job fields, see below), a Description telling the AI what to extract, and an Output Type (Text, Numeric, Boolean, or Selection with a fixed list of options). Use the `[ ]` toggle next to the type to collect multiple values per report
 7. Check "Notify me via mail of new reports" if you want an email whenever a refresh finds new reports
 8. Save the subscription
 
 Only reports that arrive (or are updated) after the subscription was created are considered; existing reports are not searched retroactively.
+
+A subscription belongs to the group that was active when you created it and keeps collecting that group's reports even if you switch your active group later. The inbox always lists them, but a report only opens if it belongs to your active group, so you may need to switch back to that group. The report links in the notification mail work the same way. If you are removed from that group, the subscription pauses until you are a member again.
 
 #### Inbox
 
@@ -136,19 +143,19 @@ Extraction jobs let you pull structured data out of many reports at once. Creati
 
 **Step 1 – Define fields.** Add one to five fields that you want extracted from each report. For each field, specify:
 
-- **Name**: A short column name for the results
+- **Name**: A short column name for the results. It must not start with an underscore or `model_`, and must not contain a dot or a double underscore
 - **Description**: What the AI should extract (e.g. "Largest diameter of the primary tumor in mm")
 - **Output Type**: Text, Numeric, Boolean, or Selection. For Selection, enter the allowed options (up to seven)
 - The **`[ ]` toggle** next to the type switches the field to an array, so multiple values of that type are returned per report (e.g. a list of all affected vertebrae)
 
-**Step 2 – Search query.** Enter a job title. Unless your administrator has turned this off, RADIS generates a search query from your field descriptions, which you can edit or replace. Apply filters (Language, Modalities, Study Date, Study Description, Patient Sex, Age Range) to narrow down the reports. A live counter shows how many reports the job will process; a job may cover at most 25,000 reports. Click "Preview Search Results" to open the matching reports in the regular search view in a new tab.
+**Step 2 – Search query.** Enter a job title. Unless your administrator has turned this off, RADIS generates a search query from your field descriptions, which you can edit or replace. Apply filters (Language, Modalities, Study Date, Study Description, Patient Sex, Age Range) to narrow down the reports. A live counter shows how many reports the job will process. A job may cover at most 25,000 reports (your administrator may have set a different limit); a search matching more is refused, so narrow it down until the counter shows a number. A search matching no reports is refused as well, since there would be nothing to extract. So is a query that nests parentheses more than 10 levels deep. An extraction job covers exactly the reports whose text matches the query, the same reports a full-text search finds; semantic mode plays no part. Click "Preview Search Results" to open the matching reports in the regular search view in a new tab.
 
 **Step 3 – Review & submit.** Check the summary, optionally tick "Notify me via Email when job is finished", and click "Create Extraction Job".
 
 Jobs of regular users start in the "Unverified" state and are queued once an administrator has verified them. On the job page you can follow the progress of the individual tasks and, once results come in:
 
-- Click **View Results** to browse the extracted values in a table with one column per field
-- Click **Download CSV** to export the table
+- Click **View Results** to browse the extracted values in a table with one column per field. When a report does not contain the information for a field, the cell stays empty; the AI is instructed not to guess a value
+- Click **Download CSV** to export the table (empty cells stay empty)
 - Use the control panel to cancel a running job, resume a canceled one, retry failed tasks, or delete the job. Administrators additionally see buttons to verify a job and to restart it entirely
 - Click a task to see its reports and the extracted values per report
 
