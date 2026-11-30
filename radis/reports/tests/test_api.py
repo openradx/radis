@@ -326,22 +326,157 @@ def test_bulk_upsert_rewrites_metadata_and_modalities_on_update(admin_client):
 
 
 @pytest.mark.django_db
-def test_bulk_upsert_reports_invalid_rows(admin_client):
+def test_bulk_upsert_with_an_invalid_row_writes_nothing_and_answers_400(admin_client):
     group = GroupFactory.create()
+    admin_client.post(LIST_URL, make_payload(document_id="bulk-old", group=group), format="json")
+    changed = make_payload(document_id="bulk-old", group=group, body="changed body")
     valid = make_payload(document_id="bulk-ok", group=group)
     invalid = make_payload(document_id="bulk-bad", group=group)
     del invalid["body"]  # body is required
 
-    response = admin_client.post(BULK_UPSERT_URL, [valid, invalid], format="json")
+    response = admin_client.post(BULK_UPSERT_URL, [changed, valid, invalid], format="json")
 
-    assert response.status_code == status.HTTP_200_OK
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.json() == {
+        "created": 0,
+        "updated": 0,
+        "invalid": 1,
+        "errors": [
+            {
+                "index": 2,
+                "document_id": "bulk-bad",
+                "errors": {"body": ["This field is required."]},
+            }
+        ],
+        "errors_truncated": False,
+    }
+    assert set(Report.objects.values_list("document_id", flat=True)) == {"bulk-old"}
+    assert Report.objects.get(document_id="bulk-old").body == "This is the report"
+
+
+@pytest.mark.django_db
+def test_bulk_upsert_caps_the_reported_errors_at_50(admin_client):
+    group = GroupFactory.create()
+    rows = [make_payload(document_id=f"bulk-bad-{i}", group=group, body=None) for i in range(51)]
+
+    response = admin_client.post(BULK_UPSERT_URL, rows, format="json")
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
     data = response.json()
-    assert data["created"] == 1
-    assert data["invalid"] == 1
-    assert "errors" in data
-    assert data["errors"][0]["document_id"] == "bulk-bad"
-    assert Report.objects.filter(document_id="bulk-ok").exists()
-    assert not Report.objects.filter(document_id="bulk-bad").exists()
+    assert data["invalid"] == 51
+    assert len(data["errors"]) == 50
+    assert data["errors_truncated"] is True
+    assert Report.objects.count() == 0
+
+
+# --------------------------------------------------------------------------- #
+# Single and bulk endpoint agree on optional fields
+# --------------------------------------------------------------------------- #
+
+BLANKABLE_FIELDS = ("pacs_link", "study_description", "study_instance_uid", "accession_number")
+
+
+def _stored_fields(document_id: str) -> dict:
+    return Report.objects.values(
+        "pacs_aet",
+        "pacs_name",
+        "patient_id",
+        "patient_birth_date",
+        "patient_sex",
+        "study_datetime",
+        "body",
+        *BLANKABLE_FIELDS,
+    ).get(document_id=document_id)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", BLANKABLE_FIELDS)
+def test_omitted_optional_field_is_stored_blank_by_both_endpoints(admin_client, field):
+    group = GroupFactory.create()
+    single = make_payload(document_id="omit-single", group=group)
+    bulk = make_payload(document_id="omit-bulk", group=group)
+    del single[field]
+    del bulk[field]
+
+    single_response = admin_client.post(LIST_URL, single, format="json")
+    bulk_response = admin_client.post(BULK_UPSERT_URL, [bulk], format="json")
+
+    assert single_response.status_code == status.HTTP_201_CREATED
+    assert bulk_response.status_code == status.HTTP_200_OK
+    assert bulk_response.json() == {"created": 1, "updated": 0, "invalid": 0}
+    assert _stored_fields("omit-bulk") == _stored_fields("omit-single")
+    assert _stored_fields("omit-bulk")[field] == ""
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", BLANKABLE_FIELDS)
+def test_null_optional_field_is_stored_blank_by_both_endpoints(admin_client, field):
+    group = GroupFactory.create()
+    single = make_payload(document_id="null-single", group=group, **{field: None})
+    bulk = make_payload(document_id="null-bulk", group=group, **{field: None})
+
+    single_response = admin_client.post(LIST_URL, single, format="json")
+    bulk_response = admin_client.post(BULK_UPSERT_URL, [bulk], format="json")
+
+    assert single_response.status_code == status.HTTP_201_CREATED
+    assert single_response.json()[field] == ""
+    assert bulk_response.status_code == status.HTTP_200_OK
+    assert bulk_response.json() == {"created": 1, "updated": 0, "invalid": 0}
+    assert _stored_fields("null-bulk") == _stored_fields("null-single")
+    assert _stored_fields("null-bulk")[field] == ""
+
+
+@pytest.mark.django_db
+def test_null_optional_field_blanks_an_existing_value_on_both_endpoints(admin_client):
+    group = GroupFactory.create()
+    for document_id in ("renull-single", "renull-bulk"):
+        admin_client.post(
+            LIST_URL, make_payload(document_id=document_id, group=group), format="json"
+        )
+    single = make_payload(document_id="renull-single", group=group, study_description=None)
+    bulk = make_payload(document_id="renull-bulk", group=group, study_description=None)
+
+    single_response = admin_client.put(detail_url("renull-single"), single, format="json")
+    bulk_response = admin_client.post(BULK_UPSERT_URL, [bulk], format="json")
+
+    assert single_response.status_code == status.HTTP_200_OK
+    assert bulk_response.json() == {"created": 0, "updated": 1, "invalid": 0}
+    assert _stored_fields("renull-single")["study_description"] == ""
+    assert _stored_fields("renull-bulk")["study_description"] == ""
+
+
+@pytest.mark.django_db
+def test_omitted_optional_field_keeps_the_existing_value_on_both_endpoints(admin_client):
+    group = GroupFactory.create()
+    single = make_payload(document_id="keep-single", group=group)
+    bulk = make_payload(document_id="keep-bulk", group=group)
+    admin_client.post(LIST_URL, single, format="json")
+    admin_client.post(LIST_URL, bulk, format="json")
+    del single["study_description"]
+    del bulk["study_description"]
+
+    single_response = admin_client.put(detail_url("keep-single"), single, format="json")
+    bulk_response = admin_client.post(BULK_UPSERT_URL, [bulk], format="json")
+
+    assert single_response.status_code == status.HTTP_200_OK
+    assert bulk_response.json() == {"created": 0, "updated": 1, "invalid": 0}
+    assert _stored_fields("keep-single")["study_description"] == "CT of the Thorax"
+    assert _stored_fields("keep-bulk")["study_description"] == "CT of the Thorax"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", ("body", "patient_id", "pacs_aet"))
+def test_null_required_field_is_rejected_by_both_endpoints(admin_client, field):
+    group = GroupFactory.create()
+    payload = make_payload(document_id="null-required", group=group, **{field: None})
+
+    single_response = admin_client.post(LIST_URL, payload, format="json")
+    bulk_response = admin_client.post(BULK_UPSERT_URL, [payload], format="json")
+
+    assert single_response.status_code == status.HTTP_400_BAD_REQUEST
+    assert bulk_response.status_code == status.HTTP_400_BAD_REQUEST
+    assert bulk_response.json()["errors"][0]["errors"] == single_response.json()
+    assert not Report.objects.filter(document_id="null-required").exists()
 
 
 @pytest.mark.django_db

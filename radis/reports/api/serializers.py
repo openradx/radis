@@ -136,6 +136,17 @@ class ReportSerializer(serializers.ModelSerializer):
         if isinstance(data, dict):
             # Don't mutate the caller's payload (it may even be an immutable QueryDict).
             data = data.copy()
+            # A text column the model allows to be blank is NOT NULL, so its empty value is
+            # "". Sources that have no value send null; it means the same.
+            for name, field in self.fields.items():
+                if (
+                    isinstance(field, serializers.CharField)
+                    and field.allow_blank
+                    and not field.allow_null
+                    and name in data
+                    and data[name] is None
+                ):
+                    data[name] = ""
 
         if "language" in data:
             if not isinstance(data["language"], str):

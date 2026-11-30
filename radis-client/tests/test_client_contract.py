@@ -250,6 +250,28 @@ def test_bulk_upsert_updates_existing(client: RadisClient):
     assert Report.objects.get(document_id="bulk-upd").body == "second pass body"
 
 
+@pytest.mark.django_db
+def test_bulk_upsert_with_an_invalid_report_raises_and_stores_nothing(client: RadisClient):
+    group = Group.objects.create(name="BulkGroup3")
+    invalid = _bulk_report_data("bulk-c-bad", group)
+    invalid.study_description = "x" * 65  # the column holds 64 characters
+
+    with pytest.raises(requests.HTTPError) as exc:
+        client.update_reports_bulk([_bulk_report_data("bulk-c-ok", group), invalid])
+
+    response = exc.value.response
+    assert response is not None
+    assert response.status_code == 400
+    body = response.json()
+    assert body["created"] == 0
+    assert body["invalid"] == 1
+    assert body["errors"][0]["index"] == 1
+    assert body["errors"][0]["document_id"] == "bulk-c-bad"
+    assert "study_description" in body["errors"][0]["errors"]
+    assert body["errors_truncated"] is False
+    assert not Report.objects.filter(document_id__in=["bulk-c-ok", "bulk-c-bad"]).exists()
+
+
 # --------------------------------------------------------------------------- #
 # delete_report
 # --------------------------------------------------------------------------- #

@@ -139,7 +139,12 @@ def _bulk_upsert_reports(
     for report_data in validated_reports:
         document_id = report_data["document_id"]
         language = language_by_code[report_data["language"]["code"]]
-        report_fields = {field: report_data[field] for field in report_field_names}
+        # The serializer leaves an omitted optional field out of the validated data. As on the
+        # single-report endpoint, a new report then gets the model default and an existing
+        # one keeps its value.
+        report_fields = {
+            field: report_data[field] for field in report_field_names if field in report_data
+        }
 
         existing = existing_by_document_id.get(document_id)
         if existing:
@@ -330,6 +335,15 @@ class ReportViewSet(
 
     @action(detail=False, methods=["post"], url_path="bulk-upsert")
     def bulk_upsert(self, request: Request) -> Response:
+        """Create or replace many Reports in one request.
+
+        Takes a JSON list of report objects, each validated exactly like a report sent to
+        the single-report endpoints. The batch is all-or-nothing: if every row is valid,
+        the answer is 200 with the `created` and `updated` counts (`invalid` is 0). If any
+        row is invalid, nothing is written and the answer is 400 with `invalid` (the number
+        of rejected rows), `errors` (at most 50 entries of `index`, `document_id` and
+        `errors`) and `errors_truncated`.
+        """
         if not isinstance(request.data, list):
             return Response(
                 {"detail": "Expected a list of report objects."},
@@ -373,21 +387,23 @@ class ReportViewSet(
                 continue
             valid_payloads.append(serializer.validated_data)
 
-        created_ids: list[str] = []
-        updated_ids: list[str] = []
-        if valid_payloads:
-            created_ids, updated_ids = _bulk_upsert_reports(valid_payloads)
-
-        response_body: dict[str, Any] = {
-            "created": len(created_ids),
-            "updated": len(updated_ids),
-            "invalid": len(errors),
-        }
         if errors:
+            # A pipeline that only reads the status code must not mistake a batch with
+            # rejected rows for a stored one, so such a batch fails as a whole.
             max_errors = 50
-            response_body["errors"] = errors[:max_errors]
-            response_body["errors_truncated"] = len(errors) > max_errors
-        return Response(response_body)
+            return Response(
+                {
+                    "created": 0,
+                    "updated": 0,
+                    "invalid": len(errors),
+                    "errors": errors[:max_errors],
+                    "errors_truncated": len(errors) > max_errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        created_ids, updated_ids = _bulk_upsert_reports(valid_payloads)
+        return Response({"created": len(created_ids), "updated": len(updated_ids), "invalid": 0})
 
     def get_object_or_none(self) -> Report | None:
         try:

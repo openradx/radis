@@ -109,13 +109,21 @@ class RadisClient:
     ) -> dict[str, Any]:
         """Bulk upsert reports using a single request.
 
+        The batch is all-or-nothing: either every report is stored or none is.
+
         Args:
             reports: The report payloads to upsert.
             upsert: Whether to perform upsert behavior when a report is missing.
             timeout: Optional requests timeout (seconds).
 
         Returns:
-            The response as JSON.
+            The response as JSON: the `created` and `updated` counts (`invalid` is 0).
+
+        Raises:
+            requests.HTTPError: With status 400 if the server rejects any report; nothing
+                was stored then. `exc.response.json()` holds `invalid` (the number of
+                rejected reports), `errors` (at most 50 entries of `index`, `document_id`
+                and `errors`) and `errors_truncated`.
         """
         payload = [report.to_dict() for report in reports]
         response = requests.post(
