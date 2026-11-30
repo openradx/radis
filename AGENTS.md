@@ -312,6 +312,8 @@ client.update_report("DOC-12345", {"body": "Updated findings..."}, upsert=True)
 - Check required fields: document_id, patient_id, body
 - Verify group exists and user has access
 - Check date formats match ISO 8601
+- The optional text fields (`pacs_link`, `study_description`, `study_instance_uid`, `accession_number`) may be omitted or `null`: `null` is stored as an empty string, and an omitted field is empty on a new report and keeps its value on an existing one
+- `POST /api/reports/bulk-upsert/` is all-or-nothing: one invalid row answers 400 and none of the batch is written. The body lists the rejected rows under `errors` (`index`, `document_id`, `errors`; at most 50, `errors_truncated` says whether there were more)
 
 ### Subscription Notifications Not Sending
 
