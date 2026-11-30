@@ -124,11 +124,17 @@ Each filters with `Report.objects.live()` or, from a related model,
 
 ### 5.3 Worker re-checks
 
-A report can be withdrawn between job creation and task execution.
+A report can be withdrawn between job creation and task execution, and while
+a running task still has it queued behind other LLM calls. Both processors
+therefore check twice: when the task selects its reports, and again when a
+report's turn comes, before its text is read for the LLM.
 `subscriptions/processors.py` processes only live reports, so a withdrawn one
 never reaches the LLM or an inbox. The extractions processor skips instances
-whose report is withdrawn and ends the task with a warning that counts them, so
-the job does not claim to have extracted from them.
+whose report is withdrawn and ends the task with a warning that counts the
+instances it left unprocessed, also when a report was restored before the task
+ended, so the job does not claim to have extracted from them. A report
+withdrawn while its own LLM call is under way is still completed; the views
+hide the result.
 
 ### 5.4 REST API (staff only)
 
@@ -138,7 +144,8 @@ the job does not claim to have extracted from them.
 - `PUT` and `PUT ?upsert=true` on a withdrawn report update its content and
   leave the withdrawal fields untouched: they are read-only, and the
   serializer saves only the fields an update sets, so an admin's withdraw or
-  restore made while the request runs is not overwritten.
+  restore made while the request runs is not overwritten, and the response
+  shows the withdrawal as it is stored.
 - Bulk upsert: same per-item semantics; the summary gains an always-present
   `withdrawn` list of the affected `document_id`s.
 - `DELETE`: unchanged.
@@ -154,7 +161,9 @@ The Reports admin gets:
 - a "By withdrawn" filter (Yes/No) and a Withdrawn column;
 - search by exact document ID, which uses the unique index (the default
   `icontains` would scan the whole archive);
-- the three withdrawal fields read-only on the change form;
+- the three withdrawal fields read-only on the change form and left out of
+  its save, so that an edit cannot write back the state the form was loaded
+  with;
 - two actions, both requiring the change permission on reports.
 
 **Withdraw selected reports** shows a confirmation page that requires a
@@ -190,16 +199,19 @@ staging). Irrelevant for the intended handfuls.
   comes from a ranking cached before the withdrawal.
 - **API**: upsert on a withdrawn report updates content and stays withdrawn;
   the withdrawal fields cannot be set through an upsert; a stale instance
-  saved after a withdrawal keeps the withdrawal; the bulk summary lists
-  withdrawn ids.
+  saved after a withdrawal or a restore keeps it and answers with it; the bulk
+  summary lists withdrawn ids.
 - **Views**: every surface in 5.2 hides a withdrawn report.
-- **Workers**: both processors skip withdrawn reports, the extraction task ends
-  with a warning, the finished mail leaves the report out, and a report
-  withdrawn during a refresh reaches the subscription after restore.
+- **Workers**: both processors skip withdrawn reports, also one withdrawn
+  while it is queued in a running task; the extraction task ends with a
+  warning, also when a skipped report was restored meanwhile; the finished
+  mail leaves the report out, and a report withdrawn during a refresh reaches
+  the subscription after restore.
 - **Admin**: the reason is mandatory; withdraw sets the fields; restore clears
   them and moves `updated_at`; the filter, the search, the selection limit,
-  the read-only change form and the permission check; the confirmation page
-  posts back what the action needs.
+  the read-only change form, a change-form save that keeps a withdrawal made
+  while it runs, and the permission check; the confirmation page posts back
+  what the action needs.
 
 ## 8. Documentation
 

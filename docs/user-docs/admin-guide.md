@@ -319,7 +319,8 @@ Withdrawing takes a report out of circulation without deleting it. Users can
 no longer find or open it: it disappears from search, report lists,
 collections and their Excel export, notes, chats, subscription inboxes and
 their CSV, and extraction results, and links to it show "Not Found".
-Extraction and subscription tasks that run after the withdrawal skip it.
+Extraction and subscription tasks skip it from then on. A task that is already
+running skips it too, unless it has already sent that report to the LLM.
 Nothing is deleted: the report and the notes, collection entries, chats, inbox
 items and extraction results that refer to it are kept and come back when it
 is restored. Indexing, embedding and labeling go on as for any other report.
