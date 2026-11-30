@@ -11,6 +11,7 @@ from radis.extractions.utils.processor_utils import (
     generate_output_fields_prompt,
     generate_output_fields_schema,
 )
+from radis.reports.models import Report
 
 from .models import ExtractionInstance, ExtractionTask
 
@@ -46,10 +47,10 @@ class ExtractionTaskProcessor(AnalysisTaskProcessor):
                     raise exceptions[0]
 
                 # Without this the task, and with it the job, would report success
-                # for reports it never extracted from.
-                skipped = task.instances.filter(
-                    is_processed=False, report__withdrawn_at__isnull=False
-                ).count()
+                # for reports it never extracted from. No instance failed, so each
+                # one still unprocessed was skipped because its report was
+                # withdrawn, also when that report has been restored since.
+                skipped = task.instances.filter(is_processed=False).count()
                 if skipped:
                     logger.info("Task %s skipped %d withdrawn report(s).", task, skipped)
                     task.status = ExtractionTask.Status.WARNING
@@ -63,7 +64,12 @@ class ExtractionTaskProcessor(AnalysisTaskProcessor):
         # thread, also when processing fails.
         try:
             assert not instance.is_processed
-            instance.text = instance.report.body
+            # Read now, not when the task selected the instance: the report can be
+            # withdrawn while the instance waits for a free worker thread.
+            report = Report.objects.live().filter(pk=instance.report_id).first()
+            if report is None:
+                return
+            instance.text = report.body
             self.process_output_fields(instance)
             instance.is_processed = True
             instance.save()

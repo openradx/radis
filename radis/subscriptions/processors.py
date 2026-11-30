@@ -73,6 +73,12 @@ class SubscriptionTaskProcessor(AnalysisTaskProcessor):
         try:
             subscription: Subscription = task.job.subscription
 
+            # The report was loaded when the task selected it and can be withdrawn
+            # while it waits for a free worker thread.
+            if not Report.objects.live().filter(pk=report.pk).exists():
+                logger.debug("Report %s was withdrawn - skipping", report.pk)
+                return
+
             # A report can be re-selected when its updated_at is bumped again or
             # when a partially failed task is retried; skip it (and the LLM
             # cost) if it is already in the inbox.

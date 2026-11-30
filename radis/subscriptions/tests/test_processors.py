@@ -334,6 +334,33 @@ def test_process_task_skips_withdrawn_reports(monkeypatch):
     assert set(processed) == live_report_pks
 
 
+@pytest.mark.django_db(transaction=True)
+def test_report_withdrawn_while_it_is_queued_is_not_sent_to_the_model(settings):
+    # One worker thread, so the second report waits while the first is at the LLM.
+    settings.EXTRACTION_LLM_CONCURRENCY_LIMIT = 1
+    task = _make_task_with_reports(["q one"], num_reports=2)
+    reports = list(task.reports.all())
+    names = _field_names(task)
+    openai_mock, capture = make_capturing_openai_mock({names[0]: True})
+    parse = openai_mock.beta.chat.completions.parse
+    answer = parse.side_effect
+
+    def withdraw_the_waiting_report(**kwargs):
+        if not capture.calls:
+            prompt = kwargs["messages"][0]["content"]
+            waiting = [report.pk for report in reports if report.body not in prompt]
+            Report.objects.filter(pk__in=waiting).update(withdrawn_at=timezone.now())
+        return answer(**kwargs)
+
+    parse.side_effect = withdraw_the_waiting_report
+    with patch("openai.OpenAI", return_value=openai_mock):
+        SubscriptionTaskProcessor(task).start()
+
+    assert len(capture.calls) == 1
+    assert SubscribedItem.objects.count() == 1
+    assert not SubscribedItem.objects.filter(report__withdrawn_at__isnull=False).exists()
+
+
 @pytest.mark.django_db
 def test_finished_mail_leaves_out_reports_withdrawn_during_the_job():
     task = _make_task_with_reports(["Is this relevant?"], num_reports=2)
