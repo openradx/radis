@@ -176,6 +176,7 @@ class ExtractionInstance(models.Model):
     task = models.ForeignKey[ExtractionTask](
         ExtractionTask, on_delete=models.CASCADE, related_name="instances"
     )
+    report_id: int
     report = models.ForeignKey[Report](Report, on_delete=models.CASCADE, related_name="+")
     text = models.TextField()
     is_processed = models.BooleanField(default=False)

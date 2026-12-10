@@ -55,8 +55,14 @@ def bulk_upsert_report_search_indexes(
             )
 
         for config, config_ids in config_to_ids.items():
+            # A new row starts out hidden. Its report can have been withdrawn
+            # before this first indexing, and the group trigger can fill group_ids
+            # on the row before sync_projection() below sets the real flag.
             ReportSearchIndex.objects.bulk_create(
-                [ReportSearchIndex(report_id=report_id) for report_id in config_ids],
+                [
+                    ReportSearchIndex(report_id=report_id, withdrawn=True)
+                    for report_id in config_ids
+                ],
                 ignore_conflicts=True,
                 batch_size=settings.PGSEARCH_BULK_INSERT_BATCH_SIZE,
             )

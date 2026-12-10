@@ -12,16 +12,20 @@ import pytest
 from adit_radis_shared.accounts.factories import GroupFactory
 from django.db import OperationalError, connection, transaction
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from radis.pgsearch.models import ReportSearchIndex
+from radis.pgsearch.providers import _build_filter_query
 from radis.pgsearch.utils.indexing import bulk_upsert_report_search_indexes
 from radis.pgsearch.utils.projection import sync_projection
 from radis.reports.factories import LanguageFactory, ModalityFactory, ReportFactory
 from radis.reports.models import Language, Modality, Report
+from radis.search.site import SearchFilters
 
 pytestmark = pytest.mark.django_db
 
 BACKFILL_MIGRATION = "radis.pgsearch.migrations.0004_search_projection_backfill"
+WITHDRAWN_TRIGGER_MIGRATION = "radis.pgsearch.migrations.0007_search_projection_withdrawn_trigger"
 
 
 class _MinimalSchemaEditor:
@@ -40,6 +44,13 @@ def test_new_index_row_defaults_to_empty_arrays():
 
     assert index.group_ids == []
     assert index.modality_codes == []
+
+
+def test_new_index_row_defaults_to_not_withdrawn():
+    report = ReportFactory.create(language=LanguageFactory.create(code="en"))
+    index = ReportSearchIndex.objects.get(report=report)
+
+    assert index.withdrawn is False
 
 
 def test_adding_a_group_updates_the_projection():
@@ -193,6 +204,72 @@ def test_patient_age_is_mirrored():
     assert index.patient_age is not None
 
 
+def test_withdrawing_a_report_updates_the_projection():
+    report = ReportFactory.create(language=LanguageFactory.create(code="en"))
+
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=timezone.now())
+
+    index = ReportSearchIndex.objects.get(report=report)
+    assert index.withdrawn is True
+
+
+def test_restoring_a_report_updates_the_projection():
+    report = ReportFactory.create(language=LanguageFactory.create(code="en"))
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=timezone.now())
+
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=None)
+
+    index = ReportSearchIndex.objects.get(report=report)
+    assert index.withdrawn is False
+
+
+def test_withdrawing_several_reports_in_one_statement_updates_every_row():
+    """The admin action withdraws a whole selection with one UPDATE, which the
+    statement-level trigger sees as one transition table."""
+    language = LanguageFactory.create(code="en")
+    selected = [ReportFactory.create(language=language) for _ in range(4)]
+    untouched = ReportFactory.create(language=language)
+    selected_ids = [report.pk for report in selected]
+
+    Report.objects.filter(pk__in=selected_ids).update(withdrawn_at=timezone.now())
+    withdrawn = ReportSearchIndex.objects.filter(report_id__in=selected_ids, withdrawn=True)
+    assert withdrawn.count() == 4
+    assert ReportSearchIndex.objects.get(report=untouched).withdrawn is False
+
+    Report.objects.filter(pk__in=selected_ids).update(withdrawn_at=None)
+    assert not ReportSearchIndex.objects.filter(withdrawn=True).exists()
+
+
+def test_withdrawn_trigger_migration_reverses_to_the_previous_function():
+    """Runs the migration's reverse SQL, then its forward SQL, inside the test
+    transaction: without the withdrawn column in the function the flag stops
+    following the report, with it the flag follows again."""
+    operation = importlib.import_module(WITHDRAWN_TRIGGER_MIGRATION).Migration.operations[0]
+    report = ReportFactory.create(language=LanguageFactory.create(code="en"))
+
+    with connection.cursor() as cursor:
+        cursor.execute(operation.reverse_sql)
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=timezone.now())
+    assert ReportSearchIndex.objects.get(report=report).withdrawn is False
+
+    with connection.cursor() as cursor:
+        cursor.execute(operation.sql)
+    Report.objects.filter(pk=report.pk).update(withdrawal_reason="touched")
+    assert ReportSearchIndex.objects.get(report=report).withdrawn is True
+
+
+def test_withdrawn_trigger_migration_runs_after_the_withdrawal_fields():
+    """The function body reads reports_report.withdrawn_at, which reports 0014 adds."""
+    from django.db.migrations.loader import MigrationLoader
+
+    plan = MigrationLoader(connection).graph.forwards_plan(
+        ("pgsearch", "0007_search_projection_withdrawn_trigger")
+    )
+
+    assert ("reports", "0014_report_withdrawal_fields") in plan
+    assert ("pgsearch", "0006_reportsearchindex_withdrawn") in plan
+
+
 def test_creation_populates_the_mirrored_scalars():
     """Build + explicit save() is a single INSERT with no follow-up UPDATE.
 
@@ -225,6 +302,33 @@ def test_bulk_upsert_populates_the_projection():
     assert index.language_code == "en"
     assert index.group_ids == [group.pk]
     assert index.modality_codes == ["CT"]
+    assert index.withdrawn is False
+
+
+def test_bulk_upsert_hides_a_new_row_until_its_projection_is_filled(monkeypatch):
+    """A report can be withdrawn before its first indexing. Its new row must not
+    become searchable when the group trigger fills group_ids before
+    sync_projection has set the withdrawn flag."""
+    report = ReportFactory.create(language=LanguageFactory.create(code="en"))
+    group = GroupFactory.create()
+    report.groups.add(group)
+    ReportSearchIndex.objects.filter(report=report).delete()
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=timezone.now())
+    searchable = ReportSearchIndex.objects.filter(
+        _build_filter_query(SearchFilters(group=group.pk)), report=report
+    )
+    searchable_before_sync: list[bool] = []
+
+    def change_groups_then_sync(report_ids):
+        report.groups.add(GroupFactory.create())
+        searchable_before_sync.append(searchable.exists())
+        sync_projection(report_ids)
+
+    monkeypatch.setattr("radis.pgsearch.utils.indexing.sync_projection", change_groups_then_sync)
+    bulk_upsert_report_search_indexes([report.pk])
+
+    assert searchable_before_sync == [False]
+    assert not searchable.exists()
 
 
 def test_backfill_fills_rows_that_predate_the_projection():
@@ -245,6 +349,18 @@ def test_backfill_fills_rows_that_predate_the_projection():
     assert index.modality_codes == ["MR"]
     assert index.language_code == "en"
     assert index.patient_id == report.patient_id
+
+
+def test_sync_projection_fills_withdrawn():
+    """sync_projection must repair a corrupted withdrawn mirror, like it
+    repairs every other projection column."""
+    report = ReportFactory.create(language=LanguageFactory.create(code="en"))
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=timezone.now())
+    ReportSearchIndex.objects.filter(report=report).update(withdrawn=False)
+
+    sync_projection([report.pk])
+
+    assert ReportSearchIndex.objects.get(report=report).withdrawn is True
 
 
 def test_migration_backfill_executes_the_chunked_update(monkeypatch):
