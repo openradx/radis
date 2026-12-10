@@ -526,9 +526,10 @@ def test_embed_chunk_retries_connection_error_then_succeeds(no_retry_sleep):
     """Transient SDK errors are retried locally inside the chunk call."""
     from radis.pgsearch import tasks as tasks_module
 
+    request = httpx2.Request("POST", "https://embedding.example/v1/embeddings")
     fake_client = MagicMock()
     fake_client.embed_documents = MagicMock(
-        side_effect=[openai.APIConnectionError(request=None), [[0.1, 0.2]]]  # type: ignore[arg-type]
+        side_effect=[openai.APIConnectionError(request=request), [[0.1, 0.2]]]
     )
 
     assert tasks_module._embed_chunk_with_retry(fake_client, ["hello"]) == [[0.1, 0.2]]
