@@ -46,6 +46,7 @@ class ReportSerializer(serializers.ModelSerializer):
     language = LanguageSerializer()
     metadata = MetadataSerializer(many=True)
     modalities = ModalitySerializer(many=True)
+    withdrawn = serializers.BooleanField(source="is_withdrawn", read_only=True)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -55,15 +56,20 @@ class ReportSerializer(serializers.ModelSerializer):
         if request is not None and "groups" in self.fields:
             groups_field = self.fields["groups"]
             if isinstance(groups_field, PrimaryKeyRelatedField):
-                if groups_field.queryset is not None:
+                # get_queryset() already returns a fresh .all() of the configured queryset
+                queryset = groups_field.get_queryset()
+                if queryset is not None:
                     if request.user.is_superuser:
-                        groups_field.queryset = groups_field.queryset.all()
+                        groups_field.queryset = queryset
                     else:
                         groups_field.queryset = request.user.groups.all()
 
     class Meta:
         model = Report
         fields = "__all__"
+        # Withdrawal is set and cleared only in the admin. Read-only here so that
+        # a routine re-import (PUT, upsert, bulk upsert) cannot undo it.
+        read_only_fields = ("withdrawn_at", "withdrawn_by", "withdrawal_reason")
 
     def _strip_unique_validator(self, field_name: str) -> None:
         field = self.fields.get(field_name)
@@ -113,7 +119,14 @@ class ReportSerializer(serializers.ModelSerializer):
             for attr, value in validated_data.items():
                 setattr(report, attr, value)
 
-            report.save()
+            # Only the fields this update sets. The instance was loaded before
+            # validation, and a full save() would write its withdrawal state back
+            # over a withdraw or restore an admin made in the meantime.
+            report.save(update_fields=[*validated_data, "language", "updated_at"])
+            # The response is built from this instance, so it has to show the
+            # withdrawal as the database has it. Read after the save: its row
+            # lock keeps that state from changing until this transaction ends.
+            report.refresh_from_db(fields=self.Meta.read_only_fields)
 
             report.groups.set(groups)
 

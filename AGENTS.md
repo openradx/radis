@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-RADIS (Radiology Report Archive and Discovery System) is a Django-based web application for managing, retrieving, and analyzing radiology reports in hospital environments. It features hybrid search (full-text + semantic), LLM integration for AI-powered analysis, and a subscription system for report notifications.
+RADIS (Radiology Report Archive and Discovery System) is a Django-based web application for managing, retrieving, and analyzing radiology reports in hospital environments. It features full-text search, a separate semantic search mode, LLM integration for AI-powered analysis, and a subscription system for report notifications.
 
 **Status**: Early development (v0.0.0) - research purposes only, not a certified medical device
 **License**: AGPL 3.0 or later
@@ -21,7 +21,7 @@ uv run cli compose-up -- --watch     # Start dev server with hot reload
 uv run cli compose-down              # Stop containers
 
 # Code quality
-uv run cli lint                      # Run linting (ruff + djlint)
+uv run cli lint                      # Run linting (ruff + pyright + djlint)
 uv run cli format-code               # Format code with ruff
 
 # Testing
@@ -42,7 +42,7 @@ uv run cli db-backup                 # Backup database
 ### Tech Stack
 
 - **Backend**: Python 3.12+, Django 6.1+, PostgreSQL 17
-- **Search**: PostgreSQL full-text search (tsvector), pg_vector (semantic), hybrid RRF ranking
+- **Search**: PostgreSQL full-text search (tsvector, ts_rank); pg_vector for the semantic mode
 - **Async**: Daphne (ASGI), Django Channels, Procrastinate (task queue)
 - **Frontend**: Django templates, Cotton components, HTMX, Alpine.js, Bootstrap 5
 - **LLM**: External OpenAI-compatible API endpoint
@@ -51,9 +51,9 @@ uv run cli db-backup                 # Backup database
 ### Django Apps
 
 - **radis.core/**: Core functionality, UI layouts, abstract base classes. Models: `AnalysisJob`, `AnalysisTask` (abstract bases for job/task pattern).
-- **radis.reports/**: Report management and REST API. Models: `Report` (main entity with patient info, study metadata, body text), `Language`, `Modality`, `Metadata`.
-- **radis.search/**: Full-text and semantic search interface. Contains `SearchView`, `SearchForm`, `QueryParser` for complex query syntax, and provider registry.
-- **radis.pgsearch/**: PostgreSQL search implementation. Implements search provider interface with hybrid ranking (full-text + vector).
+- **radis.reports/**: Report management and REST API. Models: `Report` (main entity with patient info, study metadata, body text), `Language`, `Modality`, `Metadata`. An admin can withdraw a report (`withdrawn_at` set), which must then not be shown to users: `Report.objects` is unfiltered, so user-facing queries use `Report.objects.live()` or `report__withdrawn_at__isnull=True`, and search excludes it through `ReportSearchIndex.withdrawn`.
+- **radis.search/**: Full-text and semantic search interface. Contains `SearchView`, `SearchForm`, the request types `FullTextSearch` and `SemanticSearch`, `QueryParser` for complex query syntax, and the provider registry.
+- **radis.pgsearch/**: PostgreSQL search implementation. One `search(request)` entry point serves full-text searches (exactly the keyword hits) and semantic searches (HNSW nearest neighbours), with a ranking cache for both.
 - **radis.subscriptions/**: Notification system for new reports matching criteria. Background tasks check new reports against user subscriptions.
 - **radis.collections/**: Report bookmarking and organization into custom collections.
 - **radis.notes/**: User annotations on reports for adding context.
@@ -77,8 +77,8 @@ Analysis operations follow a Job -> Task pattern (similar to ADIT):
 
 - **Provider system**: Plugin-based architecture (currently PostgreSQL, extensible for Vespa/ElasticSearch)
 - **QueryParser**: Parses complex queries with operators, field filters, and boolean logic
-- **Hybrid search**: Combines full-text search with semantic vector similarity
-- **Ranking**: Results ranked by relevance score combining both search methods
+- **Two modes, nothing fused**: Full-text (default) returns exactly the keyword hits ranked by `ts_rank`. Semantic returns the reports nearest to the description under the same filters, at most `SEARCH_HNSW_EF_SEARCH` of them, in similarity order
+- **Unavailability**: an embedding failure raises `SemanticSearchUnavailable` instead of falling back to full-text; the page shows a notice, names the wait when the service is rate limiting, and disables the Semantic option for new searches while the embedding gate is closed (a page already in semantic mode keeps its option and is refused at the gate)
 
 ### Docker Services
 
@@ -101,37 +101,51 @@ Key variables in `.env` (see `example.env`):
 - `POSTGRES_PASSWORD`: Database password
 - `DJANGO_ALLOWED_HOSTS`: Comma-separated allowed hosts
 - `LLM_BASE_URL`: Base URL of the OpenAI-compatible LLM endpoint (required, no default)
-- `LLM_API_KEY`: API key for that endpoint (many self-hosted providers ignore it)
+- `LLM_API_KEY`: API key for that endpoint. It must be non-empty; a provider that ignores it accepts any placeholder (`example.env` sets `whatever`)
 - `LLM_DEFAULT_MODEL`: Model every feature uses unless overridden (required). Takes the form `model[?param=value&...]`; the params are merged into the request body, values are read as JSON where possible (`temperature=0` → number, `reasoning_effort=none` → string), and dotted keys nest (`chat_template_kwargs.enable_thinking=false`)
 - `LLM_CHATS_MODEL`, `LLM_QUERY_GENERATION_MODEL`, `LLM_EXTRACTIONS_MODEL`, `LLM_SUBSCRIPTIONS_MODEL`, `LLM_LABELING_MODEL`: Per-feature overrides, same form. Blank means use `LLM_DEFAULT_MODEL`
 
 - `SITE_NAME`, `SITE_DOMAIN`: Site framework settings
 - `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`: Initial superuser
 
-Hybrid search embeddings (`radis.pgsearch`):
+Embeddings and search tuning (`radis.pgsearch`):
 
 - `EMBEDDINGS_MODEL`: Embedding model, same `model[?param=value&...]` form as the LLM
-  models. Empty means full-text search only — no embedding jobs, no calls to the service
+  models. Empty means full-text search only — no embedding jobs, no calls to the service,
+  and no mode select or description on the search page
 - `EMBEDDINGS_BASE_URL`, `EMBEDDINGS_API_KEY`: Default to `LLM_BASE_URL` / `LLM_API_KEY`.
   Set only when embeddings are served from a different endpoint, which is the normal case
   for vLLM and SGLang since they serve one model per process
 - `EMBEDDINGS_DIM`: Vector width (default `1024`). Schema-coupled — it must match the
   pgsearch migrations and any `dimensions` parameter in `EMBEDDINGS_MODEL`, both checked
   at startup (`pgsearch.E001`, `pgsearch.E003`)
-- `EMBEDDINGS_QUERY_INSTRUCTION`: Instruction prefix prepended to search queries.
-  Model-specific; not a request parameter, so it is not part of the model spec
+- `EMBEDDINGS_QUERY_INSTRUCTION`: Instruction prefix prepended to the description text that
+  is embedded. Model-specific; not a request parameter, so it is not part of the model spec
 - `EMBEDDINGS_REQUEST_TIMEOUT_SECONDS`: Defaults to `LLM_REQUEST_TIMEOUT_SECONDS` (itself
   60s by default), not to a fixed value — raising the LLM timeout raises this one too
   unless set here explicitly
 - `EMBEDDINGS_QUERY_CACHE_TIMEOUT_SECONDS`: How long a search query's embedding stays in
-  the Django cache (default `900`s). The knob to reach for right after a model/provider
-  swap — cached query vectors otherwise keep serving stale results for up to this long
+  the Django cache (default `900`s). A swap that changes the model name, endpoint or
+  parameters misses the old vectors by itself; lower this (and the ranking cache) or clear
+  the cache when the weights behind an unchanged endpoint and model name are replaced
 - `EMBEDDINGS_BATCH_SIZE`, `EMBEDDINGS_SUBJOB_SIZE`, `EMBEDDINGS_WORKER_CONCURRENCY`:
   Throughput tuning
+- `EMBEDDINGS_QUERY_REQUEST_TIMEOUT_SECONDS`: Request timeout of a query embedding on the search
+  path (default `10`s); report embedding keeps `EMBEDDINGS_REQUEST_TIMEOUT_SECONDS`
+- `SEARCH_HNSW_EF_SEARCH`: HNSW beam width and the number of reports a semantic search lists
+  (default `500`, 1..1000, carried as a libpq connection option)
+- `SEARCH_RANKING_CACHE_TIMEOUT_SECONDS`: How long a ranking stays cached (default `300`s,
+  `0` disables); new reports join a cached query's results when it expires
+- `SEARCH_SEMANTIC_ITERATIVE_SCAN`: Resume the index scan under selective filters
+  (`hnsw.iterative_scan = strict_order`, default `true`)
+
+Extractions (`radis.extractions`):
+
+- `EXTRACTION_MAXIMUM_REPORTS_COUNT`: Most reports one extraction job may cover (default `25000`). The wizard refuses a search matching more (or none at all), and job preparation checks again. Extraction retrieval is text-only: every report matching the boolean query, unranked and without the search page's `SEARCH_FTS_MAX_RESULTS` candidate cap.
 
 Auto-labeling (`radis.labels`):
 
-- `LABELING_SYSTEM_PROMPT`: Generic per-label classification prompt (only `$report` is substituted). Has a built-in default.
+- `LABELING_SYSTEM_PROMPT`: Generic per-label classification prompt. `$labels` (one `- name: description` line per label) and `$report` are substituted; an override missing either fails startup (`labels.E001`). Has a built-in default.
 - `LABELING_GATE_SYSTEM_PROMPT`: Generic group gate (Yes/No) prompt. Has a built-in default.
 - `LABELING_JOB_PRIORITY`: Procrastinate priority for labeling jobs (default `1`).
 - `LABELING_TASK_BATCH_SIZE`: Reports per labeling task (default `100`).
@@ -146,12 +160,42 @@ Worker-crash recovery (`radis.core`):
 
 Labeling uses the shared core LLM client (`radis.core.utils.llm_client`); its timeout, rate-limit gate, and transient-retry knobs are the global `LLM_REQUEST_TIMEOUT_SECONDS`, `LLM_RATE_LIMIT_*`, and `LLM_TRANSIENT_RETRY_*` settings.
 
+PostgreSQL parallelism (compose-only overrides, not in `example.env` — set in `.env`
+only to override the compose file's default):
+
+- `POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER`: Parallel workers per query node scanning
+  the report index (default `4`, raised from PostgreSQL's own default of `2`)
+- `POSTGRES_MAX_PARALLEL_WORKERS`, `POSTGRES_MAX_WORKER_PROCESSES`: Cluster-wide worker
+  pool sizes (each defaults to `8`, PostgreSQL's own default). Raise together with
+  `POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER` on a larger host
+- `POSTGRES_SHARED_BUFFERS`: PostgreSQL's shared memory buffer (default `128MB`,
+  PostgreSQL's own default)
+- `POSTGRES_MAINTENANCE_WORK_MEM`: memory for VACUUM and index builds (default
+  `64MB`, PostgreSQL's own default). Raise for the migration window on a large
+  embedded archive so the pgsearch 0005 HNSW rebuild assembles its graph in
+  memory (a 1.7M-vector corpus built in 7m36s with `16GB` and 7 workers), and
+  for the manual rebuilds in the admin guide's compaction section
+- `POSTGRES_MAX_PARALLEL_MAINTENANCE_WORKERS`: parallel workers per index build
+  (default `2`, PostgreSQL's own default); also capped by
+  `POSTGRES_MAX_PARALLEL_WORKERS`
+- `POSTGRES_SHM_SIZE_BYTES`: tmpfs size of the container's `/dev/shm` in bytes
+  (default `1073741824` = 1 GiB — a cap, not a reservation; Docker's own 64 MB
+  default is too small for parallel queries). Parallel maintenance
+  pre-allocates its whole `maintenance_work_mem` budget here, so keep it at
+  least as large as `POSTGRES_MAINTENANCE_WORK_MEM`
+
+## Git Worktrees
+
+In a linked worktree (e.g. `.claude/worktrees/<name>`, into which Claude Code copies the files listed in `.worktreeinclude`), every `uv run cli` command except `init-workspace` first gives the worktree a slot N in its `.env`: the host ports from `docker-compose.dev.yml` shifted by N × 100 (slot 1: web 8100, Postgres 5532, debugger 5778) and `STACK_NAME=radis_wt<N>_<name>`, so it runs its own containers, volumes and database, with session cookies that don't log the main checkout out. The first command picks the slot, skipping any whose ports are in use, and later commands keep it. In a worktree git can't read (its `.git` file points at a path that doesn't exist here, or git refuses it as another user's), these commands stop with an error instead, since its `.env` is still the main checkout's. Values changed by hand in the worktree's `.env` stay; `uv run cli worktree-env --slot N` picks another slot, and with it a new stack name, so an empty database. VS Code's `.vscode/launch.json` attaches to 5678, the main checkout's debugger; in a worktree, attach to its `REMOTE_DEBUGGING_PORT` instead. Before deleting a worktree, run `uv run cli compose-down -- -v`. A worktree deleted without that leaves its stack behind, or only its volumes if it was stopped without `-v`: `docker compose ls -a` lists the projects that still have containers, and `docker volume ls --filter label=com.docker.compose.project --format '{{.Label "com.docker.compose.project"}}' | sort -u` those that still have volumes. For a project named after a worktree that `git worktree list` no longer shows, `docker compose -p <project> down -v` removes its containers, volumes and network, and `docker images --filter label=com.docker.compose.project=<project>` lists the images it leaves for `docker image rm`. Details: adit-radis-shared's `adit_radis_shared/cli/worktree_env.py`.
+
+If a stack fails because a host port is taken ("port is already allocated", "address already in use"), another program holds it: leave that program alone. Set a free port for that variable in this checkout's `.env`; in a worktree, later `uv run cli` commands keep it.
+
 ## Code Standards
 
 - **Style Guide**: Google Python Style Guide
 - **Line Length**: 100 characters (Ruff), 120 for templates (djlint)
 - **Type Checking**: pyright in basic mode (migrations excluded)
-- **Linting**: Ruff with E, F, I, DJ rules
+- **Linting**: Ruff with E, F, I, DJ, UP rules
 - **Comments**: only where the code cannot speak for itself; explain *why*, not *what*
 - **No history in comments**: describe the code as it is, not how it changed — that
   belongs in the commit message (docstrings too)
@@ -205,23 +249,11 @@ report = client.retrieve_report("DOC-12345", full=True)
 client.update_report("DOC-12345", {"body": "Updated findings..."}, upsert=True)
 ```
 
-### Search via API
-
-```python
-import requests
-
-response = requests.get(
-    "https://radis.example.com/api/reports/",
-    headers={"Authorization": "Token your-token"},
-    params={"search": "pneumonia CT thorax", "limit": 50}
-)
-reports = response.json()
-```
-
 ## Troubleshooting
 
 ### Search Not Returning Expected Results
 
+- Check the report is not withdrawn (Django Admin → Reports, filter By withdrawn)
 - Check the `vector` extension is installed in PostgreSQL
 - Verify report has `body` text indexed
 - Check search provider is configured in settings
@@ -229,7 +261,7 @@ reports = response.json()
 
 ### LLM Operations Failing
 
-- Verify `LLM_BASE_URL` and `LLM_DEFAULT_MODEL` are set (`LLM_API_KEY` is optional; many self-hosted providers ignore it)
+- Verify `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_DEFAULT_MODEL` are set (the key must be non-empty, but a provider that ignores it accepts any placeholder)
 - Check the right logs for the failing path: chat and query generation run in `web` (`docker compose logs web`), while extraction, subscription and labeling tasks run in `llm_worker` (`docker compose logs llm_worker`)
 - Ensure the endpoint is reachable from inside the containers, not just from the host.
   Note the single quotes, so the variables are expanded in the container and not by your shell:
@@ -240,24 +272,27 @@ reports = response.json()
 - Confirm the endpoint serves the configured model and supports structured outputs
 - If one feature misbehaves, check whether it has its own `LLM_<FEATURE>_MODEL` override
 
-### Hybrid Search Returns Only Full-Text Results
+### Semantic Mode Missing or Unavailable
 
-- Confirm `EMBEDDINGS_MODEL` is set — empty is the documented way to run FTS-only
+- Confirm `EMBEDDINGS_MODEL` is set — empty is the documented way to run full-text only, and the
+  search page then has no mode select or description
 - Check `docker compose logs embeddings_worker` for failed subjobs
 - Reports ingested before the model was configured have no vector; run
   `docker compose exec web ./manage.py embed_pending` to backfill them
-- A search logs a WARNING and degrades to FTS-only when the embedding service is rate
-  limiting or unreachable; the log line names which
+- A semantic search whose embedding fails shows a notice and no list (with the wait when the
+  service is rate limiting, during which no new semantic search is offered), and the `web` log
+  names the cause; full-text searches never call the service. A query embedding waits at most
+  `EMBEDDINGS_QUERY_REQUEST_TIMEOUT_SECONDS` plus the gate budget
 - Verify the endpoint serves the model: `docker compose exec web sh -c 'curl -sf -H
   "Authorization: Bearer ${EMBEDDINGS_API_KEY:-$LLM_API_KEY}"
   "${EMBEDDINGS_BASE_URL:-$LLM_BASE_URL}/models"'`
-- Leaving `EMBEDDINGS_BASE_URL` unset (now the normal case, since it inherits
+- Leaving `EMBEDDINGS_BASE_URL` unset (the normal case, since it inherits
   `LLM_BASE_URL`) can point embeddings at an endpoint that serves chat but not
   `/v1/embeddings` — a gateway route that only forwards chat, or an Ollama where the
   embedding model was never `ollama pull`ed. This surfaces as `openai.NotFoundError` or
   `openai.BadRequestError`, logged differently depending on the path: a search request
   (`docker compose logs web`) logs the full traceback once per `(EMBEDDINGS_BASE_URL,
-  MODEL)` configuration, then a single-line WARNING on every search after that until the
+  MODEL)` configuration, then a single-line WARNING on every semantic search after that until the
   configuration changes — one traceback followed by repeating WARNINGs is this working as
   designed, not a new problem. An embedding subjob (`docker compose logs
   embeddings_worker`) is a separate code path with no such throttle, so each subjob still
@@ -290,6 +325,7 @@ reports = response.json()
 
 - Confirm the label exists and is `active`
 - Ensure a backfill has run or the periodic scan (`LABELING_SCAN_CRON`) has ticked since the label was created or the report was created/updated (any report update marks its labels stale and triggers re-labeling)
+- A label or group edit marks results stale only when its definition actually changed (`definition_updated_at`: a label's group, name or description; a group's gate question); a no-op save or an `active` toggle changes nothing; to force a re-run without a text change use the changelist action **Mark selected as stale**. Results stale because of a definition change are regenerated by a manual backfill; the periodic scan only reaches them on reports created or updated since its last run
 - Check the group gate was answered `YES` for the report (a `NO` gate skips per-label classification)
 - Verify the result is a surfacing bucket (`PRESENT`/`LIKELY`/`POSSIBLE`); `ABSENT`/`UNMENTIONED` never surface
 - Use `uv run cli shell` + `labels_status` (or `manage.py labels_status`) to inspect corpus-wide counts and the scan checkpoint

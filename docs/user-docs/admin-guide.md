@@ -29,7 +29,7 @@ All settings are read from `.env`; the comments in `example.env` describe every 
 - Email: `DJANGO_EMAIL_URL`, `DJANGO_SERVER_EMAIL`, `DJANGO_ADMIN_EMAIL`, `DJANGO_ADMIN_FULL_NAME`, `SUPPORT_EMAIL`
 - Folders: `BACKUP_DIR` (see [Backups](../backups.md))
 
-Optional tuning: `RADIS_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host), `BACKUP_CRON` and `BACKUP_ENABLED`, `TIME_ZONE`, the `EMBEDDINGS_*` group (see [Embeddings](#embeddings-hybrid-search)), the `LABELING_*` group (see [Auto-Labeling](#auto-labeling)), `ANALYSIS_STALLED_WORKER_GRACE_SECONDS` and `ANALYSIS_SWEEP_CRON` (see [Background Workers](#background-workers-and-crash-recovery)), `OTEL_EXPORTER_OTLP_ENDPOINT`, and `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` behind a proxy.
+Optional tuning: `RADIS_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host), `BACKUP_CRON` and `BACKUP_ENABLED`, `TIME_ZONE`, the `EMBEDDINGS_*` and `SEARCH_*` groups (see [Embeddings and search](#embeddings-and-search)), the `LABELING_*` group (see [Auto-Labeling](#auto-labeling)), `ANALYSIS_STALLED_WORKER_GRACE_SECONDS` and `ANALYSIS_SWEEP_CRON` (see [Background Workers](#background-workers-and-crash-recovery)), `OTEL_EXPORTER_OTLP_ENDPOINT`, and `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` behind a proxy.
 
 !!! warning "No quotes in .env"
     Values must not be wrapped in quotes; Docker Swarm treats them as part of the value, and `stack-deploy` refuses to run when it finds any.
@@ -65,14 +65,14 @@ Follow these steps to safely update your RADIS installation:
 4. **Backup database**: Run `uv run cli db-backup` to create a database backup (see [Backups](../backups.md))
 5. **Remove stack**: Run `uv run cli stack-rm` to remove all Docker containers and services
 6. **Pull latest changes**: Run `git pull origin main` to fetch the latest code updates
-7. **Update environment**: Compare `example.env` with your `.env` file and add any new environment variables or update changed values. Pay particular attention to the `LLM_*`, `EMBEDDINGS_*`, `LABELING_*`, and `ANALYSIS_*` groups, which are explained below. Keep `STACK_NAME` unchanged, otherwise a second stack is deployed next to the old one
+7. **Update environment**: Compare `example.env` with your `.env` file and add any new environment variables or update changed values. Pay particular attention to the `LLM_*`, `EMBEDDINGS_*`, `SEARCH_*`, `LABELING_*`, and `ANALYSIS_*` groups, which are explained below. Keep `STACK_NAME` unchanged, otherwise a second stack is deployed next to the old one
 8. **Pull Docker images**: Run `uv run cli compose-pull` to download the latest Docker images
 9. **Deploy stack**: Run `uv run cli stack-deploy` to start all services with the updated image
 10. **Disable maintenance mode**: Uncheck "Maintenance" in **Project settings** and save
 
 Depending on what changed, one of these follow-up steps may be needed after the stack is up:
 
-- If you enabled or changed the embedding model, backfill the vectors of existing reports (see [Embeddings](#embeddings-hybrid-search))
+- If you enabled or changed the embedding model, backfill the vectors of existing reports (see [Embeddings and search](#embeddings-and-search))
 - If you added or changed labels, run a labeling backfill (see [Auto-Labeling](#auto-labeling))
 
 Tasks that were interrupted by the restart are repaired automatically (see [Background Workers](#background-workers-and-crash-recovery)).
@@ -86,7 +86,7 @@ All AI features (chats, extractions, subscriptions, labeling, query generation) 
 Set these in `.env`:
 
 - `LLM_BASE_URL` (required): Base URL of the endpoint, e.g. `http://llm.internal:11434/v1`
-- `LLM_API_KEY`: API key for the endpoint. Optional; many self-hosted providers ignore it
+- `LLM_API_KEY`: API key for the endpoint. It must be non-empty; a provider that ignores it accepts any placeholder
 - `LLM_DEFAULT_MODEL` (required): The model every feature uses unless overridden
 - `LLM_CHATS_MODEL`, `LLM_QUERY_GENERATION_MODEL`, `LLM_EXTRACTIONS_MODEL`, `LLM_SUBSCRIPTIONS_MODEL`, `LLM_LABELING_MODEL`: Per-feature overrides. Leave blank to use the default model. Useful to spend a stronger model where it matters (e.g. labeling) and a fast one for chat
 
@@ -100,23 +100,167 @@ Values are read as JSON where possible (`temperature=0` sends a number, `reasoni
 
 Request timeout, rate-limit handling, and transient retries have sensible defaults (`LLM_REQUEST_TIMEOUT_SECONDS`, `LLM_RATE_LIMIT_*`, `LLM_TRANSIENT_RETRY_*`); override them only if needed.
 
-### Embeddings (Hybrid Search)
+### Embeddings and search
 
-By default RADIS runs full-text search only. Setting `EMBEDDINGS_MODEL` switches on hybrid search, where full-text and semantic (vector) results are fused into one ranking:
+By default RADIS runs full-text search only. Setting `EMBEDDINGS_MODEL` adds a Semantic mode to the search page (the reports nearest to a description, in similarity order); full-text stays the default and nothing is fused:
 
 - `EMBEDDINGS_MODEL`: The embedding model, in the same `model[?param=value]` form. Leave empty for full-text search only
 - `EMBEDDINGS_BASE_URL`, `EMBEDDINGS_API_KEY`: Default to `LLM_BASE_URL` and `LLM_API_KEY`. Set them only when embeddings are served from a different endpoint, which is the normal case for vLLM and SGLang since they serve one model per process
 - `EMBEDDINGS_DIM`: Vector width (default `1024`). This is coupled to the database schema: changing it after deployment requires dropping the embedding column, re-migrating, and re-embedding all reports. If the model spec also sets `dimensions`, both must agree; RADIS checks this at startup
-- `EMBEDDINGS_QUERY_INSTRUCTION`: Model-specific instruction prefix for search queries (some models, e.g. Qwen3-Embedding, want one)
-- `EMBEDDINGS_QUERY_CACHE_TIMEOUT_SECONDS`: How long a query's vector stays cached (default 900 s). Lower it temporarily after swapping the model, or the old vectors keep serving stale results for up to this long
+- `EMBEDDINGS_QUERY_INSTRUCTION`: Model-specific instruction prefix for the description text that is embedded (some models, e.g. Qwen3-Embedding, want one)
+- `EMBEDDINGS_QUERY_CACHE_TIMEOUT_SECONDS`: How long a query's vector stays cached (default 900 s). A swap that changes the model name, endpoint or parameters misses the old vectors by itself; lower it (and `SEARCH_RANKING_CACHE_TIMEOUT_SECONDS`) temporarily, or clear the cache, when the weights behind an unchanged endpoint and model name are replaced
 
-New and updated reports are embedded automatically by the `embeddings_worker` service. Reports that existed before the model was configured have no vector and are found by full-text search only until you backfill them with the `embed_pending` management command (see [Running Management Commands](#running-management-commands)). It is idempotent and resumable, refuses to start while another backfill is running or `EMBEDDINGS_MODEL` is empty, and takes `--limit` and `--subjob-size` options; `embed_cancel` stops a running backfill.
+New and updated reports are embedded automatically by the `embeddings_worker` service. Reports that existed before the model was configured have no vector and are found by full-text search only until you backfill them with the `embed_pending` management command (see [Running Management Commands](#running-management-commands)). It is idempotent and resumable, refuses to start while another backfill is running or `EMBEDDINGS_MODEL` is empty, and takes `--limit` and `--subjob-size` options; `embed_cancel` stops a running backfill. Until a report is embedded, it never appears in semantic mode.
 
 The same is available in Django Admin under **Pgsearch** → **Report search indexes**: the page shows the state of the embedding pipeline, has a **Cancel queued backfill** button, and offers the actions "Enqueue embedding for selected rows (NULL only)" and "Clear embeddings (NULL them)" on selected reports. **Embedding backfill runs** lists past and current backfills.
 
-When the embedding service is unreachable or rate limiting, searches silently fall back to full-text results and a warning is logged in the `web` service.
+When the embedding service is unreachable, a semantic search shows a notice instead of a list and a warning is logged in the `web` service. When the service is rate limiting, the notice names the remaining wait of the rate-limit gate (the service's Retry-After, or the gate's own backoff when it sent none), and the Semantic option of the search bar is disabled for new searches for that long on the web replica that received the 429; a page already in semantic mode keeps its option and gets the same notice when resubmitted. Full-text searches never call the service. A query embedding waits at most `EMBEDDINGS_QUERY_REQUEST_TIMEOUT_SECONDS` (10 s by default) plus the rate-limit gate's query budget.
 
 See the [Contributing guide](../dev-docs/contributing.md) for how to run Ollama with a chat and an embedding model, and the troubleshooting sections there for connection problems.
+
+Step 9 can take much longer than usual when a release ships a data migration.
+The `init` service runs `manage.py migrate` and every other service waits for it
+to finish, so the stack stays unavailable for the whole migration. The release
+that added the search projection to the report search index is the current
+example: it rewrites every row of that table, measured at about **ten minutes
+for 8 million reports** without embeddings and proportionally longer on a
+larger archive. On an archive **with embeddings** the migration first drops the
+vector index and rebuilds it afterwards from the stored vectors (nothing is
+re-embedded) -- without that, every rewritten row would also pay an insert into
+the vector index (~143 ms per embedded row: days, not minutes). For a large
+embedded archive raise `POSTGRES_MAINTENANCE_WORK_MEM` and
+`POSTGRES_MAX_PARALLEL_MAINTENANCE_WORKERS` in `.env` for the migration window
+so the rebuild runs in memory (a 1.7M-vector archive rebuilt in under 8
+minutes with `16GB` and 7 workers), and size `POSTGRES_SHM_SIZE_BYTES` at
+least as large as that memory value -- the parallel build pre-allocates it in
+`/dev/shm`, and other parallel queries can fail with "could not resize shared
+memory segment" while it runs. Plan the
+maintenance window around all of that, and do not shorten `WAIT_INIT_TIMEOUT`
+(default one hour, see the compose files) below the expected migration time --
+the services that wait on `init` exit when that timeout expires.
+
+Keep the web tier stopped for the whole migration, which steps 5 and 9 above
+already do -- do not start it early to "check on progress". While that
+particular migration is between adding the projection columns and backfilling
+them, every row carries an empty group list. A search that runs with no active
+group (the extraction preview does this for a user without one) filters on
+exactly that empty list, so during the window it would match the whole archive
+instead of only the reports belonging to no group.
+
+### Search tuning
+
+All optional, with defaults that fit a corpus of a few million reports:
+
+- `SEARCH_HNSW_EF_SEARCH`: HNSW beam width and the most reports a semantic search lists (default `500`, 1..1000)
+- `SEARCH_SEMANTIC_ITERATIVE_SCAN`: Resume the index scan under selective filters so a small group or a rare modality still fills the list (default `true`). No measurable cost on unfiltered searches at the default depth; the resumed scan costs more only under selective filters and on cold index pages
+- `SEARCH_RANKING_CACHE_TIMEOUT_SECONDS`: How long a ranking stays cached (default `300`s, `0` disables); reports created, updated or restored from withdrawal within that time join a cached query's results when it expires, and a report deleted, withdrawn or removed from a group within that time leaves the list at once but the count only then
+
+The production cache table holds rankings and query vectors; it is sized at 2,000 entries (`MAX_ENTRIES` in `radis/settings/production.py`) because Django's default of 300 would evict hot rankings at random.
+
+## Database tuning
+
+Search scans the report index table in parallel, so the number of parallel
+workers is the one PostgreSQL setting worth revisiting. These are optional
+overrides -- set them in `.env` only if the defaults do not suit your hardware.
+
+| Variable | Default | Guidance |
+| --- | --- | --- |
+| `POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER` | `4` | Measured on 5M reports: 606 ms at 2, 421 ms at 4, 343 ms at 8. Four captures most of the gain while leaving cores for concurrent searches. |
+| `POSTGRES_MAX_PARALLEL_WORKERS` | `8` | PostgreSQL's default. Raise together with the two others on a larger host. |
+| `POSTGRES_MAX_WORKER_PROCESSES` | `8` | As above. |
+| `POSTGRES_SHARED_BUFFERS` | `128MB` | PostgreSQL's default. Around 25% of host RAM is the usual recommendation; a value larger than the container's memory will prevent PostgreSQL from starting. |
+
+### Reclaiming space after the search-projection migration
+
+The release that added the search projection rewrites every row of the report
+index table, which roughly doubles it on disk -- measured at 8 million reports,
+the table grew from 10 GB to 21 GB. Autovacuum reclaims the dead rows within
+minutes and no action is needed to keep the database healthy, but reclaiming
+them does not shrink the file: the space is marked reusable and stays allocated.
+
+Search scans that table, so until the space is reused the scan reads about twice
+the pages it needs to. How much that costs depends on whether the inflated table
+still fits the host's page cache:
+
+- **It fits.** Expect roughly the page-count ratio, near 1.9x on the scan. At
+  8 million reports the inflated table is about 27 GB including indexes, so any
+  host with 64 GB or more stays in this case.
+- **It does not fit.** The scan starts reading from disk and the penalty grows
+  well beyond 2x. On a 31 GB test host with about 20 GB of page cache, a query
+  matching every report took 2,550 ms inflated against 870 ms compacted.
+
+**Do not expect this to resolve on its own within any useful timeframe.** The
+backfill leaves free space equal to roughly one full copy of the table, and only
+*net new* reports consume it -- an update frees its own old row version, so
+report edits are space-neutral. Refilling an 8-million-row archive therefore
+takes on the order of 8 million new reports, which at typical hospital volumes is
+many years. Emptied pages stay part of the table and are still read by every
+scan.
+
+Plan to compact the table once after this migration. The tool is
+`VACUUM FULL pgsearch_reportsearchindex;`, and it needs a maintenance window.
+
+**Do not bolt this onto the upgrade window.** Nothing is broken in the meantime
+-- the system is fully functional, search is just slower -- so deploy the release
+first, bring the stack back up, and schedule the compaction separately. That way
+a long compaction never blocks a release.
+
+**Budget the time realistically.** Copying the table is the quick part. The cost
+is dominated by rebuilding the HNSW vector index, because `VACUUM FULL` relocates
+every row and so invalidates and rebuilds every index on the table. Building an
+HNSW graph over millions of vectors takes hours, and `VACUUM FULL` holds an
+`ACCESS EXCLUSIVE` lock for the whole operation, so search is unavailable
+throughout. With `EMBEDDINGS_MODEL` empty there is no HNSW index to rebuild and
+the whole thing takes minutes instead (measured: 3 minutes for 8 million
+reports).
+
+Nothing is recomputed and nothing is lost. Embeddings are stored data and are
+copied across as they are -- the embedding service is never called, and the index
+is rebuilt from the vectors already in the table.
+
+Before starting:
+
+- **Free disk.** Both copies of the table exist at once, so the filesystem needs
+  room for the compacted table on top of the inflated one.
+- **Raise `maintenance_work_mem`** for the session. pgvector builds the HNSW
+  graph in memory when it fits and falls back to a much slower on-disk path when
+  it does not. At 8 million rows and 1024 dimensions the vectors alone are tens of
+  gigabytes, so the default leaves you on the slow path. Set it as high as the
+  host can spare, for example `SET maintenance_work_mem = '32GB';` in the same
+  session as the `VACUUM FULL`.
+- **Enable maintenance mode** so users get an explanation rather than timeouts.
+
+If hours of unavailable search is not acceptable, there are two ways to shorten
+it, both optional:
+
+- **Rebuild the vector index separately.** Drop the HNSW index first, run
+  `VACUUM FULL` (now minutes, since only small indexes are rebuilt), bring the
+  stack back up, then recreate the index without blocking:
+
+  ```sql
+  DROP INDEX pgsearch_embedding_hnsw;
+  VACUUM FULL pgsearch_reportsearchindex;
+  -- bring the stack back up here, then:
+  CREATE INDEX CONCURRENTLY pgsearch_embedding_hnsw
+    ON pgsearch_reportsearchindex USING hnsw (embedding vector_cosine_ops)
+    WITH (m = 16, ef_construction = 64);
+  ```
+
+  This trades hours of full downtime for minutes of downtime plus hours of
+  degraded semantic search: without the index, vector similarity falls back to an
+  exact scan over every row, which is very slow on a large archive. Full-text
+  search is unaffected. Keep the index name and definition exactly as above, or
+  Django's migration state will no longer match the database. If
+  `CREATE INDEX CONCURRENTLY` fails it leaves an invalid index behind -- drop it
+  and retry.
+- **Use [`pg_repack`](https://reorg.github.io/pg_repack/)**, which does the same
+  compaction against a shadow copy while the table stays online, taking a brief
+  exclusive lock only at the swap. It is not part of the PostgreSQL image RADIS
+  ships, so this means building or installing the extension and its client binary
+  first.
+
+A plain `VACUUM` is not an alternative for any of this: it reclaims dead rows,
+which autovacuum has already done, and leaves the file at its inflated size.
 
 ## User and Group Management
 
@@ -169,6 +313,64 @@ Administrators can import reports programmatically via the RADIS API or using th
 
 Every import or update of a report re-indexes it for search, queues it for embedding (if configured), and marks its labels for re-labeling on the next scan (see below). This also applies to updates that do not change the report text, so avoid re-pushing an unchanged corpus if you want to keep LLM load down.
 
+### Withdrawing Reports
+
+Withdrawing takes a report out of circulation without deleting it. Users can
+no longer find or open it: it disappears from search, report lists,
+collections and their Excel export, notes, chats, subscription inboxes and
+their CSV, and extraction results, and links to it show "Not Found".
+Extraction and subscription tasks skip it from then on. A task that is already
+running skips it too, unless it has already sent that report to the LLM.
+Nothing is deleted: the report and the notes, collection entries, chats, inbox
+items and extraction results that refer to it are kept and come back when it
+is restored. Indexing, embedding and labeling go on as for any other report.
+
+Withdrawing and restoring need the permission *reports | report | Can change
+report*.
+
+#### Withdraw
+
+1. **Navigate** to **Django Admin** --> **Reports**. The search box finds a
+   report by its exact document ID.
+2. **Select** the reports to withdraw using the checkboxes.
+3. **Choose** the action **"Withdraw selected reports"** and click **"Go"**.
+   At most 500 reports can be withdrawn at a time.
+4. **Enter a reason** on the confirmation page and confirm. The reason, the
+   acting user and the time are stored on the report and shown, read-only, on
+   its page in Django Admin.
+
+#### Find and Restore Withdrawn Reports
+
+1. **Navigate** to **Django Admin** --> **Reports** and use the **By
+   withdrawn** filter on the right: **Yes** lists the withdrawn reports, **No**
+   the others.
+2. **Select** the reports and run **"Restore selected reports"**.
+3. A restored report comes back everywhere at once, except in a search that
+   ran shortly before: that search keeps its cached result list until
+   `SEARCH_RANKING_CACHE_TIMEOUT_SECONDS` (five minutes by default) expires.
+   Restoring clears the stored reason, user and time; no record of the
+   withdrawal is kept.
+
+A restore counts as an update of the report. Subscriptions consider it again
+at their next refresh, so one that refreshed while the report was withdrawn
+still gets it (an inbox that already holds the report does not get it twice),
+and the next labeling scan re-labels it, so its labels show as stale until
+then. An extraction job that ran while the report was withdrawn skipped it and
+ended with a warning; restoring the report does not re-run the job.
+
+#### Withdrawn Reports and the API
+
+The REST API (staff tokens only) still returns withdrawn reports. Every report
+it returns carries four read-only fields: `withdrawn` (true or false),
+`withdrawn_at`, `withdrawn_by` (a user ID) and `withdrawal_reason`; values
+sent for them are ignored. Updating a withdrawn report (`PUT`,
+`PUT ...?upsert=true` or bulk upsert) changes its content but leaves it
+withdrawn -- re-imports never undo a withdrawal. The bulk upsert response lists
+the document IDs of the withdrawn reports it updated under `"withdrawn"` (an
+empty list if there are none). Deleting a withdrawn report through the API
+deletes it for good; creating a report with the same document ID afterwards
+creates a new report that is not withdrawn.
+
 ## Auto-Labeling
 
 RADIS can label reports automatically with an LLM. Labels are defined system-wide by administrators in Django Admin; there is no in-app editor. Users see the results as badges on the report detail page and can filter searches by label.
@@ -182,10 +384,10 @@ RADIS can label reports automatically with an LLM. Labels are defined system-wid
 ### Managing Labels
 
 1. **Access Django Admin**: Navigate to **Labels** → **Label groups** and create a group with its gate question
-2. Navigate to **Labels** → **Labels** and add labels to the group. Write the description as the definition you would give a radiologist; it is sent to the LLM verbatim
+2. Navigate to **Labels** → **Labels** and add labels to the group. Write the description as the definition you would give a radiologist; it is placed in the LLM prompt next to the label name, with line breaks collapsed to spaces
 3. Run a backfill (see below) so that existing reports are labeled
 
-Saving a label (any field, not only the description) makes its existing results **stale**; saving a group (e.g. its gate question) makes the group's gate answers stale, but not the results of its labels. Stale results keep surfacing (with a greyed-out badge) until a backfill regenerates them; the periodic scan only picks up changed reports, not changed labels. Deactivating a label stops new classifications, but results already assigned remain visible on the reports.
+A label's existing results become **stale** only when its definition changes: its name or description (the text the LLM sees) or its group (which decides the gate its results were produced under). Likewise, a group's gate answers become stale only when its gate question changes (the LLM never sees a group's name); the results of its labels are not affected. Toggling a label's Active flag or saving without changes invalidates nothing. Before a definition change is saved, Django Admin shows a confirmation page, if any results (or gate answers) exist, with their number, since regenerating them costs roughly one LLM call per affected report. To force a re-run without changing any text, for example after a new labeling prompt or a fix to how the gate is asked, select the labels or groups in the changelist and choose the **Mark selected as stale** action; it shows the same counts first, and the next backfill regenerates them. Stale results keep surfacing (with a greyed-out badge) until a backfill regenerates them; the periodic scan only reaches them on reports created or updated since its last run, since it selects reports, not labels. One exception: after moving a label to another group, its results on reports whose new gate answers No are never regenerated, since backfills skip groups gated No; they stay greyed out until those reports are updated. Deactivating a label stops new classifications, but results already assigned remain visible on the reports; backfills skip inactive labels, so their stale results are only regenerated once the label is active again.
 
 ### Backfill and Periodic Scan
 
@@ -199,6 +401,8 @@ The **Labeling jobs** page shows all jobs with their trigger (Periodic scan or M
 To check the corpus-wide state (checkpoint, per-label and per-gate counts, stale counts), run the `labels_status` management command (see [Running Management Commands](#running-management-commands)). The checkpoint alone is also visible in Django Admin under **Labels** → **Labeling scan checkpoints**.
 
 Tuning variables in `.env`: `LABELING_TASK_BATCH_SIZE`, `LABELING_LLM_CONCURRENCY_LIMIT`, `LABELING_GATE_BATCH_SIZE`, `LABELING_JOB_PRIORITY`, and the optional prompt overrides `LABELING_SYSTEM_PROMPT` and `LABELING_GATE_SYSTEM_PROMPT`. Use `LLM_LABELING_MODEL` to run labeling on a different model than the other features.
+
+A custom `LABELING_SYSTEM_PROMPT` must contain the placeholders `$labels` (replaced by one `- name: description` line per label) and `$report` (replaced by the report text). RADIS refuses to start with the error `labels.E001` if either is missing, because the prompt text is the only place the LLM reliably reads the label descriptions. Changing the prompt does not make existing results stale: to re-label with the new prompt, select the affected labels under **Labels** → **Labels**, choose **Mark selected as stale** from the action menu, confirm the counts it shows, and run a backfill.
 
 ## Extraction Jobs
 
@@ -214,7 +418,7 @@ Jobs created by regular users start in the **Unverified** state and are not proc
 2. **View Details**: Click on a job to see its owner and group, query and filters, status and message, and its output fields
 3. **Extraction tasks** show the individual batches of a job together with the extracted data per report
 
-Each job may cover at most 25,000 reports; the wizard refuses larger result sets.
+Each job may cover at most `EXTRACTION_MAXIMUM_REPORTS_COUNT` reports (default 25,000); the wizard refuses a search matching more. A job of a regular user may wait for verification while the archive grows, so preparing it checks the limit again and fails the job with a message if the search has outgrown it, or if its reports have meanwhile been deleted and it matches nothing; retrying the job repeats the check. The reports of a job are every report whose text matches the query and filters, retrieved without ranking; the full-text ranking and its candidate cap apply to the search page only.
 
 ### Urgent Priority
 
@@ -232,7 +436,7 @@ Subscriptions are refreshed at the top of every hour. Each refresh looks at the 
 
 The subscription list only shows a user's own subscriptions. Staff users can still open any user's inbox and its CSV export by URL (the subscription ID is shown in Django Admin).
 
-A refresh only considers reports of the owner's **current** active group, not the group the subscription was created in. A subscription silently stops collecting reports while its owner has another group active.
+A refresh only considers reports of the group the subscription was created in. The owner's current active group has no effect on it, so a subscription keeps collecting reports while its owner has another group (or none) active. What matters is membership: a subscription whose owner has been removed from its group is skipped by the hourly refresh and resumes, with the reports it missed meanwhile, once the owner is a member again. The same happens while the owner's account is deactivated. Reports already collected stay in the inbox. Delete the subscription in Django Admin if it should stop for good or its inbox should go.
 
 ## Background Workers and Crash Recovery
 

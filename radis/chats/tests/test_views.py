@@ -14,13 +14,15 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from adit_radis_shared.accounts.factories import UserFactory
+from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from channels.db import database_sync_to_async
-from django.test import AsyncClient
+from django.test import AsyncClient, Client
 from django.urls import reverse
+from django.utils import timezone
 
 from radis.chats.models import Chat, ChatMessage, ChatRole
 from radis.reports.factories import ReportFactory
+from radis.reports.models import Report
 
 # HTMX marker header. Passed via ``headers=`` so the test client sets HTTP_HX_REQUEST,
 # which the views require (a missing header raises SuspiciousOperation -> 400).
@@ -66,6 +68,20 @@ async def _login(user) -> AsyncClient:
     client = AsyncClient()
     await database_sync_to_async(client.force_login)(user)
     return client
+
+
+async def _create_user_with_active_group():
+    """A user whose active group is the group the test's reports are put into."""
+
+    def _create():
+        user = UserFactory.create(is_active=True)
+        group = GroupFactory.create()
+        user.groups.add(group)
+        user.active_group = group
+        user.save()
+        return user, group
+
+    return await database_sync_to_async(_create)()
 
 
 # --------------------------------------------------------------------------- #
@@ -127,8 +143,9 @@ async def test_create_chat_general_prompt_persists_messages_and_title():
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_create_chat_with_report_embeds_report_body_in_system_prompt():
-    user = await database_sync_to_async(UserFactory.create)(is_active=True)
+    user, group = await _create_user_with_active_group()
     report = await database_sync_to_async(ReportFactory.create)(body="UNIQUE-REPORT-FINDINGS-XYZ")
+    await database_sync_to_async(report.groups.add)(group)
     client = await _login(user)
 
     openai_mock, capture = make_capturing_async_openai_mock("answer", "title")
@@ -156,6 +173,50 @@ async def test_create_chat_with_report_embeds_report_body_in_system_prompt():
 
     # The report card is part of the rendered content partial.
     assert "UNIQUE-REPORT-FINDINGS-XYZ" in resp.content.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_create_chat_with_report_outside_active_group_is_not_found():
+    user, _group = await _create_user_with_active_group()
+    other_group = await database_sync_to_async(GroupFactory.create)()
+    report = await database_sync_to_async(ReportFactory.create)(body="OTHER-GROUP-FINDINGS")
+    await database_sync_to_async(report.groups.add)(other_group)
+    client = await _login(user)
+
+    openai_mock, capture = make_capturing_async_openai_mock("answer", "title")
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
+        resp = await client.post(
+            reverse("chat_create"),
+            data={"prompt": "Summarize", "report_id": str(report.pk)},
+            headers=HX_HEADERS,
+        )
+
+    # The report is not visible through the user's active group, so the POST must
+    # behave like the GET path: not found, nothing sent to the LLM, nothing stored.
+    assert resp.status_code == 404
+    assert capture.calls == []
+    assert await database_sync_to_async(Chat.objects.count)() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_create_chat_with_report_without_active_group_is_forbidden():
+    user = await database_sync_to_async(UserFactory.create)(is_active=True)
+    report = await database_sync_to_async(ReportFactory.create)(body="UNGROUPED-FINDINGS")
+    client = await _login(user)
+
+    openai_mock, capture = make_capturing_async_openai_mock("answer", "title")
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
+        resp = await client.post(
+            reverse("chat_create"),
+            data={"prompt": "Summarize", "report_id": str(report.pk)},
+            headers=HX_HEADERS,
+        )
+
+    assert resp.status_code == 403
+    assert capture.calls == []
+    assert await database_sync_to_async(Chat.objects.count)() == 0
 
 
 @pytest.mark.asyncio
@@ -321,3 +382,132 @@ async def test_create_chat_renders_an_error_when_the_provider_rejects_the_reques
     html = resp.content.decode()
     assert "could not answer this request" in html
     assert "busy" not in html
+
+
+# --------------------------------------------------------------------------- #
+# Withdrawn reports
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.django_db
+def test_chat_list_hides_chats_on_withdrawn_reports(client: Client):
+    user = UserFactory.create(is_active=True)
+    Chat.objects.create(owner=user, title="general chat")
+    report = ReportFactory.create()
+    Chat.objects.create(owner=user, title="report chat", report=report)
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=timezone.now())
+    client.force_login(user)
+
+    response = client.get(reverse("chat_list"))
+
+    content = response.content.decode()
+    assert "general chat" in content
+    assert "report chat" not in content
+
+
+@pytest.mark.django_db
+def test_chat_detail_404s_when_report_withdrawn(client: Client):
+    user = UserFactory.create(is_active=True)
+    report = ReportFactory.create()
+    chat = Chat.objects.create(owner=user, title="report chat", report=report)
+    Report.objects.filter(pk=report.pk).update(withdrawn_at=timezone.now())
+    client.force_login(user)
+
+    response = client.get(reverse("chat_detail", args=[chat.pk]))
+
+    assert response.status_code == 404
+
+
+@pytest.mark.django_db
+def test_chat_detail_still_serves_reportless_chats(client: Client):
+    user = UserFactory.create(is_active=True)
+    chat = Chat.objects.create(owner=user, title="general chat")
+    client.force_login(user)
+
+    response = client.get(reverse("chat_detail", args=[chat.pk]))
+
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_create_chat_post_with_withdrawn_report_is_not_found():
+    user, group = await _create_user_with_active_group()
+    report = await database_sync_to_async(ReportFactory.create)(body="WITHDRAWN-FINDINGS")
+    await database_sync_to_async(report.groups.add)(group)
+    await database_sync_to_async(Report.objects.filter(pk=report.pk).update)(
+        withdrawn_at=timezone.now()
+    )
+    client = await _login(user)
+
+    openai_mock, capture = make_capturing_async_openai_mock("answer", "title")
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
+        resp = await client.post(
+            reverse("chat_create"),
+            data={"prompt": "Summarize", "report_id": str(report.pk)},
+            headers=HX_HEADERS,
+        )
+
+    assert resp.status_code == 404
+    assert capture.calls == []
+    assert await database_sync_to_async(Chat.objects.count)() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_create_chat_page_opens_for_a_live_report_only():
+    user, group = await _create_user_with_active_group()
+    live = await database_sync_to_async(ReportFactory.create)()
+    gone = await database_sync_to_async(ReportFactory.create)()
+    for report in (live, gone):
+        await database_sync_to_async(report.groups.add)(group)
+    await database_sync_to_async(Report.objects.filter(pk=gone.pk).update)(
+        withdrawn_at=timezone.now()
+    )
+    client = await _login(user)
+
+    live_resp = await client.get(reverse("chat_create"), {"report_id": live.pk})
+    gone_resp = await client.get(reverse("chat_create"), {"report_id": gone.pk})
+
+    assert live_resp.status_code == 200
+    assert gone_resp.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_update_chat_on_withdrawn_report_is_not_found():
+    user = await database_sync_to_async(UserFactory.create)(is_active=True)
+    report = await database_sync_to_async(ReportFactory.create)()
+    chat = await database_sync_to_async(Chat.objects.create)(owner=user, title="t", report=report)
+    await database_sync_to_async(ChatMessage.objects.create)(
+        chat=chat, role=ChatRole.SYSTEM, content="SYS-PROMPT"
+    )
+    await database_sync_to_async(Report.objects.filter(pk=report.pk).update)(
+        withdrawn_at=timezone.now()
+    )
+    client = await _login(user)
+
+    openai_mock, capture = make_capturing_async_openai_mock("answer")
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
+        resp = await client.post(
+            reverse("chat_update", args=[chat.pk]),
+            data={"prompt": "another question"},
+            headers=HX_HEADERS,
+        )
+
+    assert resp.status_code == 404
+    assert capture.calls == []
+    assert await database_sync_to_async(chat.messages.count)() == 1
+
+
+@pytest.mark.django_db
+def test_chat_on_a_live_report_stays_listed_and_readable(client: Client):
+    user = UserFactory.create(is_active=True)
+    chat = Chat.objects.create(owner=user, title="live report chat", report=ReportFactory.create())
+    client.force_login(user)
+
+    listing = client.get(reverse("chat_list"))
+    detail = client.get(reverse("chat_detail", args=[chat.pk]))
+
+    assert "live report chat" in listing.content.decode()
+    assert detail.status_code == 200

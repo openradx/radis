@@ -3,7 +3,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from string import Template
 from typing import Any
 
-from adit_radis_shared.common.types import User
 from django import db
 from django.conf import settings
 
@@ -36,13 +35,21 @@ class SubscriptionTaskProcessor(AnalysisTaskProcessor):
         self.client = LLMClient("subscriptions")
 
     def process_task(self, task: SubscriptionTask) -> None:
-        user: User = task.job.owner
-        active_group = user.active_group
+        # The subscription's group defines the scope. The owner's active group
+        # is a per-session choice that may have changed, or been cleared, by
+        # the time this background task runs.
+        group = task.job.subscription.group
 
         futures: list[Future] = []
         with ThreadPoolExecutor(max_workers=settings.EXTRACTION_LLM_CONCURRENCY_LIMIT) as executor:
             try:
-                for report in task.reports.filter(groups=active_group):
+                # A report can be withdrawn between the refresh that selected it
+                # and this task: skip it, so its text is not sent to the LLM and it
+                # gets no inbox item. Restoring it moves updated_at, so a later
+                # refresh offers it to the subscription again.
+                for report in (
+                    task.reports.live().filter(groups=group)  # type: ignore[attr-defined]
+                ):
                     future = executor.submit(self.process_report, report, task)
                     futures.append(future)
 
@@ -65,6 +72,12 @@ class SubscriptionTaskProcessor(AnalysisTaskProcessor):
         # thread (the close in process_task only reaches the main thread).
         try:
             subscription: Subscription = task.job.subscription
+
+            # The report was loaded when the task selected it and can be withdrawn
+            # while it waits for a free worker thread.
+            if not Report.objects.live().filter(pk=report.pk).exists():
+                logger.debug("Report %s was withdrawn - skipping", report.pk)
+                return
 
             # A report can be re-selected when its updated_at is bumped again or
             # when a partially failed task is retried; skip it (and the LLM
@@ -136,10 +149,7 @@ class SubscriptionTaskProcessor(AnalysisTaskProcessor):
                         "fields": generate_output_fields_prompt(output_fields),
                     }
                 )
-                # SUBSCRIPTION_EXTRACTION_PROMPT instructs the model to answer
-                # null for information the report does not contain, so the
-                # schema must accept null values (keys stay required).
-                extraction_schema = generate_output_fields_schema(output_fields, nullable=True)
+                extraction_schema = generate_output_fields_schema(output_fields)
 
                 extraction_response = self.client.extract_data(extraction_prompt, extraction_schema)
 

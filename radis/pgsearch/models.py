@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVector, SearchVectorField
 from django.db import models
@@ -13,13 +14,39 @@ from .utils.language_utils import code_to_language
 class ReportSearchIndex(models.Model):
     """Per-report row that backs every search modality. Holds the FTS
     `search_vector` (tsvector) and the dense `embedding` vector for
-    hybrid search; a future trigram column would also live here. Named
+    semantic search; a future trigram column would also live here. Named
     after its role, not after any single field — adding another search
     representation shouldn't force another rename."""
 
     report = models.OneToOneField(Report, on_delete=models.CASCADE, related_name="search_index")
     search_vector = SearchVectorField(null=True)
     embedding = VectorField(dimensions=settings.EMBEDDINGS_DIM, null=True)
+
+    # Search projection: mirrors of the Report fields the scan filters on, so
+    # the FTS candidate query stays single-table. Maintained by the projection
+    # triggers (the pgsearch_sync_* functions) and populated on creation by
+    # signals.py / indexing.py. Each column is either nullable or NOT NULL with
+    # a constant default, which is what keeps adding a column here
+    # metadata-only on a large table. Tightening them afterwards would cost a
+    # validating scan for no benefit: check_search_projection guards against
+    # drift.
+    group_ids = ArrayField(models.IntegerField(), default=list)
+    modality_codes = ArrayField(models.CharField(max_length=16), default=list)
+    language_code = models.CharField(max_length=10, null=True)  # noqa: DJ001
+    patient_sex = models.CharField(max_length=1, null=True)  # noqa: DJ001
+    patient_age = models.IntegerField(null=True)
+    patient_id = models.CharField(max_length=64, null=True)  # noqa: DJ001
+    study_datetime = models.DateTimeField(null=True)
+    study_description = models.CharField(max_length=64, blank=True, null=True)  # noqa: DJ001
+    report_created_at = models.DateTimeField(null=True)
+    report_updated_at = models.DateTimeField(null=True)
+    # Mirrors reports_report.withdrawn_at IS NOT NULL. A boolean, not a
+    # timestamp: the scan predicate only needs live/not-live. db_default keeps
+    # the default in the database, so rows inserted without the column (code
+    # from before it, raw SQL) still get false. The bulk writer inserts a new
+    # row as true, which hides it until sync_projection() has set the real
+    # value (see utils/indexing.py).
+    withdrawn = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         verbose_name = "Report search index"
@@ -41,6 +68,8 @@ class ReportSearchIndex(models.Model):
                 condition=models.Q(embedding__isnull=True),
                 name="pgsearch_pending_embedding_idx",
             ),
+            GinIndex(fields=["group_ids"], name="pgsearch_group_ids_gin"),
+            models.Index(fields=["report_updated_at"], name="pgsearch_report_updated_at_idx"),
         ]
 
     def __str__(self) -> str:
