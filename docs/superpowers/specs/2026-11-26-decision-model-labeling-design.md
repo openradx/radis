@@ -52,7 +52,8 @@ No significance test has been run, so the quality reading is "at least as good",
 - Serving D3. RADIS ships no inference server; the operator runs one (the `decision-d3`
   service in the benchmark repo's `compose.yml` is a working example).
 - A new queue or worker. Labeling tasks stay on the `llm` queue and the `llm_worker`
-  **(my call)**: renaming a queue is a deployment change with no benefit here.
+  (decided by the user, 2026-12-15). A long backfill can therefore still delay extraction and
+  subscription tasks.
 
 ## Anti-goals
 
@@ -142,6 +143,7 @@ Which model to run:
 
 - A decision model labels reports instead of the LLM; the LLM labeling path is removed.
 - That model is D3, served by stock vLLM.
+- Labeling stays on the `llm` queue and worker.
 - The gate stays and is asked as a noul.
 - System One directly, without a labeler interface.
 - The model must be replaceable by a better decision model later.
