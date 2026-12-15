@@ -11,6 +11,8 @@ from procrastinate.contrib.django.models import ProcrastinateJob
 from radis.core.models import AnalysisJob, AnalysisTask
 from radis.reports.models import Report
 
+from .fields import RealField
+
 
 def normalize_definition_text(value: str) -> str:
     """Canonical form of definition text, so that CRLF line endings (what browsers submit
@@ -162,6 +164,13 @@ class LabelResult(models.Model):
     report = models.ForeignKey(Report, on_delete=models.CASCADE, related_name="label_results")
     label = models.ForeignKey(Label, on_delete=models.CASCADE, related_name="results")
     value = models.CharField(max_length=11, choices=Value.choices)
+    # The decision behind `value`. Empty on results the LLM produced.
+    p_present = RealField("P(present)", null=True, blank=True)
+    p_likely = RealField("P(likely)", null=True, blank=True)
+    p_possible = RealField("P(possible)", null=True, blank=True)
+    p_absent = RealField("P(absent)", null=True, blank=True)
+    p_unmentioned = RealField("P(unmentioned)", null=True, blank=True)
+    decision_model = models.CharField(max_length=255, blank=True, default="")
     generated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -198,6 +207,9 @@ class GateAnswer(models.Model):
         LabelGroup, on_delete=models.CASCADE, related_name="gate_answers"
     )
     value = models.CharField(max_length=3, choices=Value.choices)
+    # The decision behind `value`. Empty on answers the LLM gave.
+    p_yes = RealField("P(yes)", null=True, blank=True)
+    decision_model = models.CharField(max_length=255, blank=True, default="")
     generated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

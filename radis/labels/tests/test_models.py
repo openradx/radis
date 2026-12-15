@@ -1,5 +1,5 @@
 import pytest
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 
 from radis.labels.factories import (
     GateAnswerFactory,
@@ -179,3 +179,23 @@ def test_gate_answer_is_stale_after_gate_question_change_but_not_after_noop_save
     answer.label_group.save()
     answer.refresh_from_db()
     assert answer.is_stale
+
+
+@pytest.mark.django_db
+def test_results_without_a_decision_model_keep_the_new_columns_empty():
+    result = LabelResultFactory.create()
+    gate = GateAnswerFactory.create()
+    result.refresh_from_db()
+    gate.refresh_from_db()
+    assert (result.p_present, result.p_unmentioned, result.decision_model) == (None, None, "")
+    assert (gate.p_yes, gate.decision_model) == (None, "")
+
+
+@pytest.mark.django_db
+def test_probabilities_are_stored_in_four_bytes():
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT data_type FROM information_schema.columns "
+            "WHERE table_name = 'labels_labelresult' AND starts_with(column_name, 'p_')"
+        )
+        assert cursor.fetchall() == [("real",)] * 5

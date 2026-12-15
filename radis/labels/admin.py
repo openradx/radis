@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
 from django.contrib.admin.options import IS_POPUP_VAR
@@ -228,10 +229,35 @@ class _ReadOnlyAdmin(admin.ModelAdmin):
         return False
 
 
+class DecisionModelFilter(admin.SimpleListFilter):
+    """Finds results by the model that produced them, in fixed choices: listing the distinct
+    names would scan the whole table on every page load."""
+
+    title = "decision model"
+    parameter_name = "decision_model"
+
+    def lookups(self, request: HttpRequest, model_admin: admin.ModelAdmin) -> list[tuple[str, str]]:
+        choices = [("none", "No model recorded (LLM)"), ("other", "Another model")]
+        if settings.DECISION_MODEL is not None:
+            choices.insert(1, ("current", settings.DECISION_MODEL.model))
+        return choices
+
+    def queryset(self, request: HttpRequest, queryset: QuerySet) -> QuerySet:
+        current = settings.DECISION_MODEL.model if settings.DECISION_MODEL is not None else ""
+        match self.value():
+            case "none":
+                return queryset.filter(decision_model="")
+            case "current":
+                return queryset.filter(decision_model=current)
+            case "other":
+                return queryset.exclude(decision_model__in=["", current])
+        return queryset
+
+
 @admin.register(LabelResult)
 class LabelResultAdmin(_ReadOnlyAdmin):
-    list_display = ("report", "label", "value", "is_stale", "generated_at")
-    list_filter = ("value", "label")
+    list_display = ("report", "label", "value", "decision_model", "is_stale", "generated_at")
+    list_filter = ("value", "label", DecisionModelFilter)
     search_fields = ("report__document_id", "label__name")
     # Inert while read-only, but if the guard is ever loosened these degrade to ID inputs
     # instead of a <select> over the huge Report table.
@@ -244,8 +270,8 @@ class LabelResultAdmin(_ReadOnlyAdmin):
 
 @admin.register(GateAnswer)
 class GateAnswerAdmin(_ReadOnlyAdmin):
-    list_display = ("report", "label_group", "value", "is_stale", "generated_at")
-    list_filter = ("value", "label_group")
+    list_display = ("report", "label_group", "value", "decision_model", "is_stale", "generated_at")
+    list_filter = ("value", "label_group", DecisionModelFilter)
     search_fields = ("report__document_id", "label_group__name")
     # Inert under read-only; see LabelResultAdmin.
     raw_id_fields = ("report", "label_group")

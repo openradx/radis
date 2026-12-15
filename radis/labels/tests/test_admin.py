@@ -3,6 +3,8 @@ from adit_radis_shared.accounts.factories import UserFactory
 from django.test import override_settings
 from django.urls import reverse
 
+from radis.core.utils.model_spec import ModelSpec
+from radis.labels.factories import GateAnswerFactory, LabelResultFactory
 from radis.labels.models import LabelingJob
 
 # Under FORCE_DEBUG_TOOLBAR=true the toolbar middleware resolves "djdt:render_panel", which
@@ -928,3 +930,47 @@ def test_mark_stale_action_needs_change_permission(client):
     result.refresh_from_db()
     assert label.definition_updated_at == before
     assert not result.is_stale
+
+
+@_no_toolbar
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("factory", "url_name"),
+    [
+        (LabelResultFactory, "admin:labels_labelresult_changelist"),
+        (GateAnswerFactory, "admin:labels_gateanswer_changelist"),
+    ],
+)
+def test_result_admins_filter_by_decision_model(client, settings, factory, url_name):
+    settings.DECISION_MODEL = ModelSpec("vllm-sr/d3")
+    by_llm = factory.create()
+    by_current = factory.create(decision_model="vllm-sr/d3")
+    by_other = factory.create(decision_model="old-model")
+    client.force_login(UserFactory.create(is_staff=True, is_superuser=True, is_active=True))
+
+    def listed(choice: str) -> list[int]:
+        response = client.get(reverse(url_name), {"decision_model": choice})
+        assert response.status_code == 200
+        return [obj.pk for obj in response.context["cl"].result_list]
+
+    assert listed("none") == [by_llm.pk]
+    assert listed("current") == [by_current.pk]
+    assert listed("other") == [by_other.pk]
+
+
+@_no_toolbar
+@pytest.mark.django_db
+def test_decision_model_filter_offers_no_current_model_when_none_is_configured(client, settings):
+    settings.DECISION_MODEL = None
+    LabelResultFactory.create()
+    by_other = LabelResultFactory.create(decision_model="old-model")
+    client.force_login(UserFactory.create(is_staff=True, is_superuser=True, is_active=True))
+    url = reverse("admin:labels_labelresult_changelist")
+
+    response = client.get(url)
+    assert response.status_code == 200
+    assert b"decision_model=none" in response.content
+    assert b"decision_model=current" not in response.content
+
+    response = client.get(url, {"decision_model": "other"})
+    assert [obj.pk for obj in response.context["cl"].result_list] == [by_other.pk]
