@@ -43,7 +43,13 @@ class SubscriptionTaskProcessor(AnalysisTaskProcessor):
         futures: list[Future] = []
         with ThreadPoolExecutor(max_workers=settings.EXTRACTION_LLM_CONCURRENCY_LIMIT) as executor:
             try:
-                for report in task.reports.filter(groups=group):
+                # A report can be withdrawn between the refresh that selected it
+                # and this task: skip it, so its text is not sent to the LLM and it
+                # gets no inbox item. Restoring it moves updated_at, so a later
+                # refresh offers it to the subscription again.
+                for report in (
+                    task.reports.live().filter(groups=group)  # type: ignore[attr-defined]
+                ):
                     future = executor.submit(self.process_report, report, task)
                     futures.append(future)
 
@@ -66,6 +72,12 @@ class SubscriptionTaskProcessor(AnalysisTaskProcessor):
         # thread (the close in process_task only reaches the main thread).
         try:
             subscription: Subscription = task.job.subscription
+
+            # The report was loaded when the task selected it and can be withdrawn
+            # while it waits for a free worker thread.
+            if not Report.objects.live().filter(pk=report.pk).exists():
+                logger.debug("Report %s was withdrawn - skipping", report.pk)
+                return
 
             # A report can be re-selected when its updated_at is bumped again or
             # when a partially failed task is retried; skip it (and the LLM
