@@ -119,6 +119,12 @@ def process_labeling_task(task_id: int) -> None:
 @app.periodic(cron=settings.LABELING_SCAN_CRON)
 @app.task()
 def incremental_label_scan(timestamp: int) -> None:
+    if not settings.DECISION_MODEL_URL:
+        # The checkpoint stays where it is, so switching labeling on later still covers
+        # everything ingested meanwhile.
+        logger.info("DECISION_MODEL_URL is not set, skipping the label scan.")
+        return
+
     # Procrastinate passes the scheduled tick time; use it so the scan window tracks the cron.
     now = datetime.fromtimestamp(timestamp, tz=UTC)
     checkpoint, _ = LabelingScanCheckpoint.objects.get_or_create(pk=1)

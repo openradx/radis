@@ -1,8 +1,11 @@
 import pytest
 from adit_radis_shared.accounts.factories import UserFactory
+from django.contrib.messages import get_messages
 from django.test import override_settings
 from django.urls import reverse
 
+from radis.core.utils.model_spec import ModelSpec
+from radis.labels.factories import GateAnswerFactory, LabelResultFactory
 from radis.labels.models import LabelingJob
 
 # Under FORCE_DEBUG_TOOLBAR=true the toolbar middleware resolves "djdt:render_panel", which
@@ -22,6 +25,21 @@ def test_run_backfill_creates_manual_job(client, monkeypatch):
 
     assert response.status_code == 302
     assert LabelingJob.objects.filter(trigger=LabelingJob.Trigger.MANUAL).count() == 1
+
+
+@_no_toolbar
+@pytest.mark.django_db
+def test_run_backfill_refuses_when_labeling_is_off(client, monkeypatch, labeling_off):
+    monkeypatch.setattr(LabelingJob, "delay", lambda self: None)
+    client.force_login(UserFactory.create(is_staff=True, is_superuser=True, is_active=True))
+
+    response = client.post(reverse("admin:labels_labelingjob_run_backfill"))
+
+    assert response.status_code == 302
+    assert not LabelingJob.objects.exists()
+    [message] = get_messages(response.wsgi_request)
+    assert message.level_tag == "error"
+    assert "DECISION_MODEL_URL" in message.message
 
 
 @_no_toolbar
@@ -257,7 +275,7 @@ def test_labeling_task_detail_shows_message_and_log(client):
         job=job,
         status=AnalysisTask.Status.WARNING,
         message="1 of 2 reports failed to label.",
-        log="Report 42: RuntimeError: LLM exploded",
+        log="Report 42: RuntimeError: endpoint exploded",
     )
     admin_user = UserFactory.create(is_staff=True, is_superuser=True, is_active=True)
     client.force_login(admin_user)
@@ -267,7 +285,7 @@ def test_labeling_task_detail_shows_message_and_log(client):
 
     assert response.status_code == 200
     assert b"1 of 2 reports failed to label." in response.content
-    assert b"Report 42: RuntimeError: LLM exploded" in response.content
+    assert b"Report 42: RuntimeError: endpoint exploded" in response.content
 
 
 @_no_toolbar
@@ -928,3 +946,51 @@ def test_mark_stale_action_needs_change_permission(client):
     result.refresh_from_db()
     assert label.definition_updated_at == before
     assert not result.is_stale
+
+
+@_no_toolbar
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("factory", "url_name"),
+    [
+        (LabelResultFactory, "admin:labels_labelresult_changelist"),
+        (GateAnswerFactory, "admin:labels_gateanswer_changelist"),
+    ],
+)
+def test_result_admins_filter_by_decision_model(client, settings, factory, url_name):
+    settings.DECISION_MODEL = ModelSpec("vllm-sr/d3")
+    by_llm = factory.create()
+    by_current = factory.create(decision_model="vllm-sr/d3")
+    by_other = factory.create(decision_model="old-model")
+    client.force_login(UserFactory.create(is_staff=True, is_superuser=True, is_active=True))
+
+    def listed(choice: str) -> list[int]:
+        response = client.get(reverse(url_name), {"decision_model": choice})
+        assert response.status_code == 200
+        return [obj.pk for obj in response.context["cl"].result_list]
+
+    assert listed("none") == [by_llm.pk]
+    assert listed("current") == [by_current.pk]
+    assert listed("other") == [by_other.pk]
+
+
+@_no_toolbar
+@pytest.mark.django_db
+def test_decision_model_filter_offers_no_current_model_when_none_is_configured(client, settings):
+    settings.DECISION_MODEL = None
+    LabelResultFactory.create()
+    by_other = LabelResultFactory.create(decision_model="old-model")
+    client.force_login(UserFactory.create(is_staff=True, is_superuser=True, is_active=True))
+    url = reverse("admin:labels_labelresult_changelist")
+
+    response = client.get(url)
+    assert response.status_code == 200
+    assert b"decision_model=none" in response.content
+    assert b"decision_model=current" not in response.content
+
+    # A saved link still carries the choice, and must not list the results of the LLM.
+    response = client.get(url, {"decision_model": "current"})
+    assert not response.context["cl"].result_list
+
+    response = client.get(url, {"decision_model": "other"})
+    assert [obj.pk for obj in response.context["cl"].result_list] == [by_other.pk]

@@ -25,9 +25,9 @@
 {% block content %}
     <p>
         Mark the {{ opts.verbose_name_plural }} below as stale? Their definition text stays as it is; this only tells
-        the next backfill to regenerate <strong>{{ rows }}</strong>, roughly one LLM call per affected report. Use it
-        after a change that older results were computed without, such as a new labeling prompt or a fix to how the
-        gate is asked.
+        the next backfill to regenerate <strong>{{ rows }}</strong>, one or more requests to the
+        decision model per affected report. Use it after a change that older results were computed without, such as
+        another decision model.
     </p>
     <ul>
         {% for obj, impact in items %}

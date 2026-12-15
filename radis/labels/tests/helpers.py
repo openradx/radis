@@ -1,58 +1,59 @@
-"""Test doubles for the LLM boundary used by ``label_report``.
+"""Test doubles for the decision model used by ``label_report``."""
 
-- ``FakeChatClient`` replaces ``LLMClient`` outright (unit tests).
-- ``create_labeling_openai_mock`` patches ``openai.OpenAI`` so the real ``LLMClient`` runs with
-  only the network mocked (integration test).
-"""
+from collections.abc import Mapping
 
-from unittest.mock import MagicMock
-
-from pydantic import BaseModel
+from radis.core.utils.decision_client import Decision, DecisionClient
+from radis.labels.utils.schemas import BucketValue
 
 
-class FakeChatClient:
+def answer_questions(
+    questions: Mapping[str, dict],
+    gates: Mapping[int, float],
+    buckets: Mapping[int, str],
+) -> dict[str, object]:
+    """The answers of a decision endpoint: gates by group id, buckets by label id. A question
+    about anything else stays unanswered."""
+    answers: dict[str, object] = {}
+    for key in questions:
+        kind, _, raw_id = key.partition(":")
+        pk = int(raw_id)
+        if kind == "gate" and pk in gates:
+            answers[key] = {"noul": gates[pk]}
+        elif kind == "bucket" and pk in buckets:
+            answers[key] = {
+                "probabilities": {
+                    bucket.value: 0.9 if bucket == buckets[pk] else 0.025 for bucket in BucketValue
+                }
+            }
+    return answers
+
+
+class FakeDecisionClient(DecisionClient):
+    """Replaces ``DecisionClient`` and records the question ids of each request."""
+
     def __init__(
         self,
-        gate_values: dict[str, str] | None = None,
-        label_values: dict[str, str] | None = None,
+        gates: Mapping[int, float] | None = None,
+        buckets: Mapping[int, str] | None = None,
+        *,
+        input_tokens: int | None = None,
+        state_truncated: bool = False,
     ) -> None:
-        self.gate_values = gate_values or {}
-        self.label_values = label_values or {}
+        # Skips the base constructor, which would open a connection pool.
+        self.model_name = "test-model"
+        self.gates = gates or {}
+        self.buckets = buckets or {}
+        self.input_tokens = input_tokens
+        self.state_truncated = state_truncated
         self.gate_calls: list[list[str]] = []
         self.label_calls: list[list[str]] = []
-        self.label_prompts: list[str] = []
 
-    def extract_data(self, prompt: str, schema: type[BaseModel]) -> BaseModel:
-        field_names = list(schema.model_fields.keys())
-        if schema.__name__ == "GateScreening":
-            self.gate_calls.append(field_names)
-            data = {name: self.gate_values[name] for name in field_names}
-        else:
-            self.label_calls.append(field_names)
-            self.label_prompts.append(prompt)
-            data = {name: self.label_values[name] for name in field_names}
-        return schema.model_validate(data)
-
-
-def create_labeling_openai_mock(
-    gate_values: dict[str, str] | None = None,
-    label_values: dict[str, str] | None = None,
-) -> MagicMock:
-    """An ``openai.OpenAI`` double for the two-phase flow: ``parse`` returns an instance of
-    whichever schema each call requests — gate ("GateScreening") from ``gate_values``, label
-    ("LabelClassification") from ``label_values``, keyed by gate question/label name. Patch via
-    ``patch("openai.OpenAI", return_value=...)`` so the real ``LLMClient`` runs.
-    """
-    gate_values = gate_values or {}
-    label_values = label_values or {}
-
-    def _parse(**kwargs) -> MagicMock:
-        schema: type[BaseModel] = kwargs["response_format"]
-        names = list(schema.model_fields.keys())
-        source = gate_values if schema.__name__ == "GateScreening" else label_values
-        parsed = schema.model_validate({name: source[name] for name in names})
-        return MagicMock(choices=[MagicMock(message=MagicMock(parsed=parsed))])
-
-    client = MagicMock()
-    client.beta.chat.completions.parse.side_effect = _parse
-    return client
+    def decide(self, state: str, questions: dict[str, dict]) -> Decision:
+        keys = list(questions)
+        calls = self.gate_calls if keys[0].startswith("gate:") else self.label_calls
+        calls.append(keys)
+        return Decision(
+            answers=answer_questions(questions, self.gates, self.buckets),
+            input_tokens=self.input_tokens,
+            state_truncated=self.state_truncated,
+        )

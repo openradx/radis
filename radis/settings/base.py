@@ -10,7 +10,10 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/3.0/ref/settings/
 """
 
+import math
+from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from adit_radis_shared.telemetry import add_otel_logging_handler, is_telemetry_active
 from django.core.exceptions import ImproperlyConfigured
@@ -378,6 +381,32 @@ def _optional_env(name: str, parse, default):
         raise ImproperlyConfigured(f"Invalid {name}={raw!r}: {err}") from err
 
 
+# Parsers for _optional_env that also refuse values out of range.
+def _int_between(low: int, high: int | None = None) -> Callable[[str], int]:
+    def parse(raw: str) -> int:
+        value = int(raw)
+        if value < low or (high is not None and value > high):
+            allowed = f"at least {low}" if high is None else f"between {low} and {high}"
+            raise ValueError(f"must be {allowed}")
+        return value
+
+    return parse
+
+
+def _positive_float(raw: str) -> float:
+    value = float(raw)
+    if not (math.isfinite(value) and value > 0):
+        raise ValueError("must be greater than 0")
+    return value
+
+
+def _open_unit_interval(raw: str) -> float:
+    value = float(raw)
+    if not 0 < value < 1:  # also refuses NaN
+        raise ValueError("must be greater than 0 and less than 1")
+    return value
+
+
 # How long a single LLM HTTP request may take before the client aborts it.
 LLM_REQUEST_TIMEOUT_SECONDS = _optional_env("LLM_REQUEST_TIMEOUT_SECONDS", float, 60.0)
 
@@ -385,7 +414,7 @@ LLM_REQUEST_TIMEOUT_SECONDS = _optional_env("LLM_REQUEST_TIMEOUT_SECONDS", float
 # into the request body, so both standard OpenAI fields (temperature) and provider
 # extensions (reasoning_effort, or vLLM's chat_template_kwargs.enable_thinking) can be set
 # per model. Every feature falls back to LLM_DEFAULT_MODEL when its own is not configured.
-LLM_FEATURES = ("chats", "query_generation", "extractions", "subscriptions", "labeling")
+LLM_FEATURES = ("chats", "query_generation", "extractions", "subscriptions")
 
 
 def _resolve_llm_models() -> dict[str, ModelSpec]:
@@ -757,55 +786,81 @@ SUBSCRIPTION_URGENT_PRIORITY = 4
 SUBSCRIPTION_CRON = "0 * * * *"  # Refresh subscriptions at the top of every hour
 SUBSCRIPTION_REFRESH_TASK_BATCH_SIZE = 100
 
+
 # Labeling (radis.labels)
-# Generic prompt: $labels is replaced by one "- name: description" line per label and
-# $report by the report body. The definitions must be in the prompt text, because many
-# providers use the response schema only to constrain output and never show it to the model.
-_DEFAULT_LABELING_SYSTEM_PROMPT = """
-You are an AI medical assistant. Below is a list of labels, each with its definition,
-followed by a radiology report. For every label, decide how strongly the report supports
-it according to its definition, choosing exactly one of:
-  - "PRESENT"     — the report clearly states this is present
-  - "LIKELY"      — the report strongly suggests it, without stating it outright
-  - "POSSIBLE"    — the report leaves it as a possibility / cannot be excluded
-  - "ABSENT"      — the report explicitly states this is not present
-  - "UNMENTIONED" — the report does not address this at all
+# The decision model that answers the gate questions and classifies the labels, served
+# behind a System One endpoint.
+def _resolve_decision_model_url() -> str:
+    """The decide endpoint itself, or an empty string, which switches labeling off."""
+    url = env.str("DECISION_MODEL_URL", default="").strip()
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises ValueError for a port that is no number or out of range
+        usable = parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        usable = False
+    if not usable:
+        raise ImproperlyConfigured(
+            f"Invalid DECISION_MODEL_URL={url!r}: expected the decide endpoint, e.g. "
+            "http://host:8000/v1/systemone"
+        )
+    return url
 
-Return answers in JSON format matching the provided schema, with one field per label.
 
-Labels:
-$labels
+def _resolve_decision_model(url: str) -> ModelSpec | None:
+    """The model asked at `url`, in the 'model[?param=value&...]' form of the LLM models."""
+    if not url:
+        return None
+    raw = env.str("DECISION_MODEL", default="").strip()
+    if not raw:
+        raise ImproperlyConfigured("DECISION_MODEL must be set when DECISION_MODEL_URL is set.")
+    try:
+        spec = parse_model_spec(raw)
+    except ModelSpecError as err:
+        raise ImproperlyConfigured(f"Invalid DECISION_MODEL: {err}") from err
+    taken = sorted({"model", "state", "questions"} & spec.params.keys())
+    if taken:
+        raise ImproperlyConfigured(
+            f"DECISION_MODEL parameters may not set the request fields {', '.join(taken)}."
+        )
+    return spec
 
-Radiology Report:
-$report
-"""
 
-# Generic gate (Yes/No applicability) system prompt. Only $report is substituted.
-_DEFAULT_GATE_SYSTEM_PROMPT = """
-You are an AI medical assistant. The provided schema lists one field per topic, each
-field's description stating the topic's screening question. For every field, answer
-whether the radiology report below contains content relevant to that topic, responding
-with exactly one of:
-  - "YES" — the report clearly contains relevant content
-  - "NO"  — the report clearly does not
-
-Return answers in JSON format matching the provided schema.
-
-Radiology Report:
-$report
-"""
-
-LABELING_SYSTEM_PROMPT = env.str("LABELING_SYSTEM_PROMPT", default=_DEFAULT_LABELING_SYSTEM_PROMPT)
-LABELING_GATE_SYSTEM_PROMPT = env.str(
-    "LABELING_GATE_SYSTEM_PROMPT", default=_DEFAULT_GATE_SYSTEM_PROMPT
+DECISION_MODEL_URL = _resolve_decision_model_url()
+DECISION_MODEL_API_KEY = env.str("DECISION_MODEL_API_KEY", default="").strip()
+DECISION_MODEL = _resolve_decision_model(DECISION_MODEL_URL)
+DECISION_MODEL_REQUEST_TIMEOUT_SECONDS = _optional_env(
+    "DECISION_MODEL_REQUEST_TIMEOUT_SECONDS", _positive_float, 60.0
 )
+# Only for a server that cuts an over-long report silently and counts the report once per
+# request: the usage.input_tokens at which an answer counts as given on a cut report. D3's
+# count is a sum over the questions, so it must stay unset there.
+DECISION_MODEL_MAX_INPUT_TOKENS = _optional_env(
+    "DECISION_MODEL_MAX_INPUT_TOKENS", _int_between(1), None
+)
+# Rate-limit gate and local retries of the decision endpoint. Semantics of each knob match
+# the LLM_RATE_LIMIT_* and LLM_TRANSIENT_RETRY_* settings above.
+DECISION_MODEL_RATE_LIMIT_BACKOFF_BASE_SECONDS = 2.0
+DECISION_MODEL_RATE_LIMIT_BACKOFF_MAX_SECONDS = 120.0
+DECISION_MODEL_RATE_LIMIT_HEADER_CEILING_SECONDS = 1800.0
+DECISION_MODEL_RATE_LIMIT_MAX_WAIT_SECONDS = 300.0
+DECISION_MODEL_TRANSIENT_RETRY_ATTEMPTS = 2
+DECISION_MODEL_TRANSIENT_RETRY_BASE_SECONDS = 1.0
+
+# P(yes) from which a gate counts as answered YES.
+LABELING_GATE_YES_THRESHOLD = _optional_env("LABELING_GATE_YES_THRESHOLD", _open_unit_interval, 0.5)
+# Most questions in one request. System One servers accept at most 64.
+LABELING_LABEL_BATCH_SIZE = _optional_env("LABELING_LABEL_BATCH_SIZE", _int_between(1, 64), 30)
+# Reports labeled concurrently per task.
+LABELING_CONCURRENCY_LIMIT = _optional_env("LABELING_CONCURRENCY_LIMIT", _int_between(1), 4)
 
 # Scan and manual backfill share one priority (only one LabelingJob runs at a time).
 LABELING_JOB_PRIORITY = env.int("LABELING_JOB_PRIORITY", default=1)
 
 LABELING_TASK_BATCH_SIZE = env.int("LABELING_TASK_BATCH_SIZE", default=100)
-LABELING_LLM_CONCURRENCY_LIMIT = env.int("LABELING_LLM_CONCURRENCY_LIMIT", default=2)
-LABELING_GATE_BATCH_SIZE = env.int("LABELING_GATE_BATCH_SIZE", default=10)
+LABELING_GATE_BATCH_SIZE = _optional_env("LABELING_GATE_BATCH_SIZE", _int_between(1, 64), 10)
 
 # Cron schedule for the periodic incremental scan (default: daily at 2 AM).
 LABELING_SCAN_CRON = env.str("LABELING_SCAN_CRON", default="0 2 * * *")
