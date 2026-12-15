@@ -10,7 +10,10 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/3.0/ref/settings/
 """
 
+import math
+from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from adit_radis_shared.telemetry import add_otel_logging_handler, is_telemetry_active
 from django.core.exceptions import ImproperlyConfigured
@@ -376,6 +379,32 @@ def _optional_env(name: str, parse, default):
         # Name the variable: a bare "could not convert string to float" from deep inside
         # the settings module leaves the admin guessing which one is at fault.
         raise ImproperlyConfigured(f"Invalid {name}={raw!r}: {err}") from err
+
+
+# Parsers for _optional_env that also refuse values out of range.
+def _int_between(low: int, high: int | None = None) -> Callable[[str], int]:
+    def parse(raw: str) -> int:
+        value = int(raw)
+        if value < low or (high is not None and value > high):
+            allowed = f"at least {low}" if high is None else f"between {low} and {high}"
+            raise ValueError(f"must be {allowed}")
+        return value
+
+    return parse
+
+
+def _positive_float(raw: str) -> float:
+    value = float(raw)
+    if not (math.isfinite(value) and value > 0):
+        raise ValueError("must be greater than 0")
+    return value
+
+
+def _open_unit_interval(raw: str) -> float:
+    value = float(raw)
+    if not 0 < value < 1:  # also refuses NaN
+        raise ValueError("must be greater than 0 and less than 1")
+    return value
 
 
 # How long a single LLM HTTP request may take before the client aborts it.
@@ -800,12 +829,80 @@ LABELING_GATE_SYSTEM_PROMPT = env.str(
     "LABELING_GATE_SYSTEM_PROMPT", default=_DEFAULT_GATE_SYSTEM_PROMPT
 )
 
+
+# The decision model that answers the gate questions and classifies the labels, served
+# behind a System One endpoint.
+def _resolve_decision_model_url() -> str:
+    """The decide endpoint itself, or an empty string, which switches labeling off."""
+    url = env.str("DECISION_MODEL_URL", default="").strip()
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        usable = parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        usable = False
+    if not usable:
+        raise ImproperlyConfigured(
+            f"Invalid DECISION_MODEL_URL={url!r}: expected the decide endpoint, e.g. "
+            "http://host:8000/v1/systemone"
+        )
+    return url
+
+
+def _resolve_decision_model(url: str) -> ModelSpec | None:
+    """The model asked at `url`, in the 'model[?param=value&...]' form of the LLM models."""
+    if not url:
+        return None
+    raw = env.str("DECISION_MODEL", default="").strip()
+    if not raw:
+        raise ImproperlyConfigured("DECISION_MODEL must be set when DECISION_MODEL_URL is set.")
+    try:
+        spec = parse_model_spec(raw)
+    except ModelSpecError as err:
+        raise ImproperlyConfigured(f"Invalid DECISION_MODEL: {err}") from err
+    taken = sorted({"model", "state", "questions"} & spec.params.keys())
+    if taken:
+        raise ImproperlyConfigured(
+            f"DECISION_MODEL parameters may not set the request fields {', '.join(taken)}."
+        )
+    return spec
+
+
+DECISION_MODEL_URL = _resolve_decision_model_url()
+DECISION_MODEL_API_KEY = env.str("DECISION_MODEL_API_KEY", default="").strip()
+DECISION_MODEL = _resolve_decision_model(DECISION_MODEL_URL)
+DECISION_MODEL_REQUEST_TIMEOUT_SECONDS = _optional_env(
+    "DECISION_MODEL_REQUEST_TIMEOUT_SECONDS", _positive_float, 60.0
+)
+# Only for a server that cuts an over-long report silently and counts the report once per
+# request: the usage.input_tokens at which an answer counts as given on a cut report. D3's
+# count is a sum over the questions, so it must stay unset there.
+DECISION_MODEL_MAX_INPUT_TOKENS = _optional_env(
+    "DECISION_MODEL_MAX_INPUT_TOKENS", _int_between(1), None
+)
+# Rate-limit gate and local retries of the decision endpoint. Semantics of each knob match
+# the LLM_RATE_LIMIT_* and LLM_TRANSIENT_RETRY_* settings above.
+DECISION_MODEL_RATE_LIMIT_BACKOFF_BASE_SECONDS = 2.0
+DECISION_MODEL_RATE_LIMIT_BACKOFF_MAX_SECONDS = 120.0
+DECISION_MODEL_RATE_LIMIT_HEADER_CEILING_SECONDS = 1800.0
+DECISION_MODEL_RATE_LIMIT_MAX_WAIT_SECONDS = 300.0
+DECISION_MODEL_TRANSIENT_RETRY_ATTEMPTS = 2
+DECISION_MODEL_TRANSIENT_RETRY_BASE_SECONDS = 1.0
+
+# P(yes) from which a gate counts as answered YES.
+LABELING_GATE_YES_THRESHOLD = _optional_env("LABELING_GATE_YES_THRESHOLD", _open_unit_interval, 0.5)
+# Most questions in one request. System One servers accept at most 64.
+LABELING_LABEL_BATCH_SIZE = _optional_env("LABELING_LABEL_BATCH_SIZE", _int_between(1, 64), 30)
+# Reports labeled concurrently per task.
+LABELING_CONCURRENCY_LIMIT = _optional_env("LABELING_CONCURRENCY_LIMIT", _int_between(1), 4)
+
 # Scan and manual backfill share one priority (only one LabelingJob runs at a time).
 LABELING_JOB_PRIORITY = env.int("LABELING_JOB_PRIORITY", default=1)
 
 LABELING_TASK_BATCH_SIZE = env.int("LABELING_TASK_BATCH_SIZE", default=100)
 LABELING_LLM_CONCURRENCY_LIMIT = env.int("LABELING_LLM_CONCURRENCY_LIMIT", default=2)
-LABELING_GATE_BATCH_SIZE = env.int("LABELING_GATE_BATCH_SIZE", default=10)
+LABELING_GATE_BATCH_SIZE = _optional_env("LABELING_GATE_BATCH_SIZE", _int_between(1, 64), 10)
 
 # Cron schedule for the periodic incremental scan (default: daily at 2 AM).
 LABELING_SCAN_CRON = env.str("LABELING_SCAN_CRON", default="0 2 * * *")
