@@ -38,6 +38,27 @@ def _fail_preparation(job: ExtractionJob, message: str) -> None:
     job.fail_before_tasks(message)
 
 
+def _stand_down_if_canceled(job: ExtractionJob) -> None:
+    """End a preparation run whose job left the status the run expected.
+
+    The run only holds the job as it was when the run started, so it must not write
+    that status back. If the user canceled the job, the tasks created after
+    cancel_job() made its sweep are canceled like the ones it saw: a PENDING task
+    of a CANCELED job would wait forever, and resuming the job picks them up again.
+    """
+    canceled = ExtractionJob.objects.filter(
+        pk=job.pk,
+        status__in=[ExtractionJob.Status.CANCELING, ExtractionJob.Status.CANCELED],
+    ).update(queued_job_id=None)
+    if canceled:
+        job.tasks.filter(status=ExtractionTask.Status.PENDING).update(
+            status=ExtractionTask.Status.CANCELED
+        )
+        logger.info("Job %s was canceled while it was prepared; no task is enqueued.", job)
+    else:
+        logger.warning("Job %s changed while it was prepared; no task is enqueued.", job)
+
+
 @app.task
 def process_extraction_job(job_id: int) -> None:
     job = ExtractionJob.objects.get(id=job_id)
@@ -59,18 +80,25 @@ def process_extraction_job(job_id: int) -> None:
     # picking one up early would fail, because the job is not PENDING/IN_PROGRESS. The
     # transaction at the end guarantees this: queue rows appear only once the job is PENDING.
 
-    # A crash during preparation can leave a partial set of tasks behind. They were never
-    # enqueued (that only happens once the job is PENDING), so drop them and prepare again.
-    if job.status == ExtractionJob.Status.PREPARING:
-        job.tasks.all().delete()
+    # If a PENDING job already has tasks, this is a resume/retry path. We keep the job's
+    # status and just (re-)enqueue any pending tasks that are currently not queued.
+    resuming = job.status == ExtractionJob.Status.PENDING and job.tasks.exists()
 
-    # If tasks already exist, this is a resume/retry path. We keep the job in PENDING and just
-    # (re-)enqueue any pending tasks that are currently not queued.
-    if job.tasks.exists():
-        tasks_to_enqueue = job.tasks.filter(status=ExtractionTask.Status.PENDING)
-    else:
+    if not resuming:
+        # The user can cancel at any moment, so every status write is conditional on the
+        # status this run read: a save() of this instance would undo the cancel.
+        claimed = ExtractionJob.objects.filter(pk=job.pk, status=job.status).update(
+            status=ExtractionJob.Status.PREPARING
+        )
+        if not claimed:
+            _stand_down_if_canceled(job)
+            return
         job.status = ExtractionJob.Status.PREPARING
-        job.save()
+
+        # A crash during preparation can leave a partial set of tasks behind. They were
+        # never enqueued (that only happens once the job is PENDING), so drop them and
+        # prepare again.
+        job.tasks.all().delete()
 
         # This is a newly created job or a job that has been restarted.
         if site.extraction_retrieval_provider is None:
@@ -144,18 +172,29 @@ def process_extraction_job(job_id: int) -> None:
             logger.info("Job %s failed: its search matches no reports", job)
             return
 
-        tasks_to_enqueue = job.tasks.filter(status=ExtractionTask.Status.PENDING)
-
     # Flip to PENDING and enqueue in one transaction: if the worker dies mid-loop, nothing is
     # committed — the job is still PREPARING (or PENDING with no new rows) and the re-run
     # rebuilds or resumes. A half-enqueued PENDING job would strand its remaining tasks.
     with transaction.atomic():
-        if job.status == ExtractionJob.Status.PREPARING:
+        # Clearing queued_job_id: the preparation run itself is over; its own queue row
+        # must not count as queued.
+        if resuming:
+            # A task enqueued by an earlier run may have started the job meanwhile.
+            ready = ExtractionJob.objects.filter(
+                pk=job.pk,
+                status__in=[ExtractionJob.Status.PENDING, ExtractionJob.Status.IN_PROGRESS],
+            ).update(queued_job_id=None)
+        else:
+            ready = ExtractionJob.objects.filter(
+                pk=job.pk, status=ExtractionJob.Status.PREPARING
+            ).update(status=ExtractionJob.Status.PENDING, queued_job_id=None)
+        if not ready:
+            _stand_down_if_canceled(job)
+            return
+        if not resuming:
+            # The tasks below reach this instance through task.job.
             job.status = ExtractionJob.Status.PENDING
-        # The preparation run itself is over; its own queue row must not count as queued.
-        job.queued_job_id = None
-        job.save()
 
-        for task in tasks_to_enqueue:
+        for task in job.tasks.filter(status=ExtractionTask.Status.PENDING):
             if not task.is_queued:
                 task.delay()

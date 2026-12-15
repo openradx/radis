@@ -73,7 +73,9 @@ class ExtractionJob(AnalysisJob):
             priority=self.urgent_priority if self.urgent else self.default_priority,
         ).defer(job_id=self.pk)
         self.queued_job_id = queued_job_id
-        self.save()
+        # The queue row is already committed, so a worker may be preparing the job by
+        # now; a full save would put this instance's older status back.
+        self.save(update_fields=["queued_job_id"])
 
 
 class OutputType(models.TextChoices):

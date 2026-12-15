@@ -322,3 +322,75 @@ def test_crash_while_enqueueing_rolls_back_the_pending_flip(monkeypatch, setting
     assert not ProcrastinateJob.objects.filter(
         task_name="radis.labels.tasks.process_labeling_task", args__task_id__in=task_pks
     ).exists()
+
+
+@pytest.mark.django_db
+def test_cancel_before_preparation_starts_is_not_overwritten(monkeypatch):
+    # An admin cancel landing between the worker reading the job and its first write must
+    # win: the PREPARING write must not resurrect the job, nor its canceled tasks be dropped.
+    from radis.core.models import AnalysisTask
+    from radis.core.utils.model_utils import cancel_job
+    from radis.labels import tasks
+    from radis.labels.factories import LabelFactory, LabelGroupFactory, LabelingTaskFactory
+    from radis.labels.models import LabelingTask
+    from radis.reports.factories import ReportFactory
+
+    LabelFactory.create(group=LabelGroupFactory.create())
+    ReportFactory.create()
+    job = LabelingJobFactory.create(
+        trigger=LabelingJob.Trigger.MANUAL, status=LabelingJob.Status.PREPARING
+    )
+    leftover = LabelingTaskFactory.create(job=job, status=AnalysisTask.Status.PENDING)
+    real_get = LabelingJob.objects.get
+
+    def get_then_cancel(*args, **kwargs):
+        loaded = real_get(*args, **kwargs)
+        cancel_job(real_get(pk=loaded.pk))
+        return loaded
+
+    monkeypatch.setattr(LabelingJob.objects, "get", get_then_cancel)
+    enqueued = []
+    monkeypatch.setattr(LabelingTask, "delay", lambda self: enqueued.append(self.pk))
+
+    tasks.process_labeling_job(job.pk)
+
+    job.refresh_from_db()
+    leftover.refresh_from_db()
+    assert job.status == LabelingJob.Status.CANCELED
+    assert leftover.status == AnalysisTask.Status.CANCELED
+    assert job.tasks.count() == 1
+    assert not enqueued
+
+
+@pytest.mark.django_db
+def test_queueing_a_job_does_not_write_its_status(settings):
+    # delay() runs after the queue row is committed, so a worker can already be preparing
+    # the job when delay() stores the row's id. Writing PENDING back would make the end of
+    # the preparation take the job for canceled and wedge the singleton index.
+    from unittest.mock import patch
+
+    from procrastinate.contrib.django.models import ProcrastinateJob
+
+    settings.PROCRASTINATE_READONLY_MODELS = False
+    job = LabelingJobFactory.create(status=LabelingJob.Status.PENDING)
+    queue_row = ProcrastinateJob.objects.create(
+        queue_name="default",
+        task_name="radis.labels.tasks.process_labeling_job",
+        priority=0,
+        args={},
+        status="todo",
+        attempts=0,
+        abort_requested=False,
+    )
+
+    def defer_then_the_worker_starts(**_kwargs):
+        LabelingJob.objects.filter(pk=job.pk).update(status=LabelingJob.Status.PREPARING)
+        return queue_row.pk
+
+    with patch("radis.labels.models.app.configure_task") as configure_task:
+        configure_task.return_value.defer.side_effect = defer_then_the_worker_starts
+        job.delay()
+
+    job.refresh_from_db()
+    assert job.status == LabelingJob.Status.PREPARING
+    assert job.queued_job_id == queue_row.pk
