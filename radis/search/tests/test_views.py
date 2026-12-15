@@ -1,3 +1,4 @@
+import time
 from html.parser import HTMLParser
 from unittest.mock import Mock, patch
 
@@ -15,7 +16,7 @@ from radis.search.site import (
     SemanticSearch,
     SemanticSearchUnavailable,
 )
-from radis.search.utils.query_parser import QueryParser
+from radis.search.utils.query_parser import MAX_NESTING_DEPTH, QueryParser
 
 
 def create_test_user_with_active_group():
@@ -1026,3 +1027,37 @@ def test_search_view_shows_age_field_errors(
 
     assert response.status_code == 200
     assert message in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_a_query_nested_too_deeply_is_a_form_error_on_the_page(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    depth = MAX_NESTING_DEPTH + 1
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        start = time.perf_counter()
+        response = client.get("/search/", {"query": "(" * depth + "a" + ")" * depth})
+        elapsed = time.perf_counter() - start
+    assert response.status_code == 200
+    assert elapsed < 1.0
+    assert "request" not in captured
+    content = _text(response)
+    assert f"Query: Parentheses are nested {depth} levels deep" in content
+    assert 'class="alert alert-danger' in content
+
+
+@pytest.mark.django_db
+def test_semantic_mode_ignores_a_query_nested_too_deeply(client: Client):
+    client.force_login(create_test_user_with_active_group())
+    depth = MAX_NESTING_DEPTH + 1
+    params = {
+        "mode": "semantic",
+        "description": "free air",
+        "query": "(" * depth + "a" + ")" * depth,
+    }
+    captured: dict = {}
+    with patch("radis.search.views.search_provider", _provider(_empty(), captured=captured)):
+        response = client.get("/search/", params)
+    assert response.status_code == 200
+    assert isinstance(captured["request"], SemanticSearch)
+    assert "alert-danger" not in _text(response)
