@@ -414,7 +414,7 @@ LLM_REQUEST_TIMEOUT_SECONDS = _optional_env("LLM_REQUEST_TIMEOUT_SECONDS", float
 # into the request body, so both standard OpenAI fields (temperature) and provider
 # extensions (reasoning_effort, or vLLM's chat_template_kwargs.enable_thinking) can be set
 # per model. Every feature falls back to LLM_DEFAULT_MODEL when its own is not configured.
-LLM_FEATURES = ("chats", "query_generation", "extractions", "subscriptions", "labeling")
+LLM_FEATURES = ("chats", "query_generation", "extractions", "subscriptions")
 
 
 def _resolve_llm_models() -> dict[str, ModelSpec]:
@@ -786,50 +786,8 @@ SUBSCRIPTION_URGENT_PRIORITY = 4
 SUBSCRIPTION_CRON = "0 * * * *"  # Refresh subscriptions at the top of every hour
 SUBSCRIPTION_REFRESH_TASK_BATCH_SIZE = 100
 
+
 # Labeling (radis.labels)
-# Generic prompt: $labels is replaced by one "- name: description" line per label and
-# $report by the report body. The definitions must be in the prompt text, because many
-# providers use the response schema only to constrain output and never show it to the model.
-_DEFAULT_LABELING_SYSTEM_PROMPT = """
-You are an AI medical assistant. Below is a list of labels, each with its definition,
-followed by a radiology report. For every label, decide how strongly the report supports
-it according to its definition, choosing exactly one of:
-  - "PRESENT"     — the report clearly states this is present
-  - "LIKELY"      — the report strongly suggests it, without stating it outright
-  - "POSSIBLE"    — the report leaves it as a possibility / cannot be excluded
-  - "ABSENT"      — the report explicitly states this is not present
-  - "UNMENTIONED" — the report does not address this at all
-
-Return answers in JSON format matching the provided schema, with one field per label.
-
-Labels:
-$labels
-
-Radiology Report:
-$report
-"""
-
-# Generic gate (Yes/No applicability) system prompt. Only $report is substituted.
-_DEFAULT_GATE_SYSTEM_PROMPT = """
-You are an AI medical assistant. The provided schema lists one field per topic, each
-field's description stating the topic's screening question. For every field, answer
-whether the radiology report below contains content relevant to that topic, responding
-with exactly one of:
-  - "YES" — the report clearly contains relevant content
-  - "NO"  — the report clearly does not
-
-Return answers in JSON format matching the provided schema.
-
-Radiology Report:
-$report
-"""
-
-LABELING_SYSTEM_PROMPT = env.str("LABELING_SYSTEM_PROMPT", default=_DEFAULT_LABELING_SYSTEM_PROMPT)
-LABELING_GATE_SYSTEM_PROMPT = env.str(
-    "LABELING_GATE_SYSTEM_PROMPT", default=_DEFAULT_GATE_SYSTEM_PROMPT
-)
-
-
 # The decision model that answers the gate questions and classifies the labels, served
 # behind a System One endpoint.
 def _resolve_decision_model_url() -> str:
@@ -901,7 +859,6 @@ LABELING_CONCURRENCY_LIMIT = _optional_env("LABELING_CONCURRENCY_LIMIT", _int_be
 LABELING_JOB_PRIORITY = env.int("LABELING_JOB_PRIORITY", default=1)
 
 LABELING_TASK_BATCH_SIZE = env.int("LABELING_TASK_BATCH_SIZE", default=100)
-LABELING_LLM_CONCURRENCY_LIMIT = env.int("LABELING_LLM_CONCURRENCY_LIMIT", default=2)
 LABELING_GATE_BATCH_SIZE = _optional_env("LABELING_GATE_BATCH_SIZE", _int_between(1, 64), 10)
 
 # Cron schedule for the periodic incremental scan (default: daily at 2 AM).
