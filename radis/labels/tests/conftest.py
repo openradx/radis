@@ -13,3 +13,9 @@ def decision_model(settings):
     settings.DECISION_MODEL_API_KEY = ""
     settings.DECISION_MODEL_MAX_INPUT_TOKENS = None
     DECISION_GATE.reset()
+
+
+@pytest.fixture
+def labeling_off(settings, decision_model):
+    settings.DECISION_MODEL_URL = ""
+    settings.DECISION_MODEL = None

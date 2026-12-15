@@ -29,7 +29,7 @@ def comparable_definition_value(value: object) -> object:
 class DefinitionTrackedModel(models.Model):
     """Abstract base for Label and LabelGroup.
 
-    Tracks when the definition the LLM depends on last changed. save() bumps
+    Tracks when the definition the decision model depends on last changed. save() bumps
     `definition_updated_at` only if a field named in `DEFINITION_FIELDS` differs from the stored
     row (text is compared after normalization). Result staleness is measured against this field,
     not against the auto_now `updated_at`. Like auto_now, it is not maintained by
@@ -107,7 +107,7 @@ class DefinitionTrackedModel(models.Model):
 
 
 class LabelGroup(DefinitionTrackedModel):
-    # The gate schema keys on the question itself, so the name is never shown to the LLM.
+    # The name is never shown to the decision model.
     DEFINITION_FIELDS = ("gate_question",)
 
     id: int
@@ -126,7 +126,7 @@ class LabelGroup(DefinitionTrackedModel):
 
 
 class Label(DefinitionTrackedModel):
-    # name is the classification schema's field key; the group decides which gate answer the
+    # The question quotes name and description; the group decides which gate answer the
     # results were produced under.
     DEFINITION_FIELDS = ("group", "name", "description")
 
@@ -134,7 +134,7 @@ class Label(DefinitionTrackedModel):
     group_id: int
     group = models.ForeignKey(LabelGroup, on_delete=models.CASCADE, related_name="labels")
     name = models.CharField(max_length=100)  # the label string that surfaces (e.g. "pneumonia")
-    description = models.TextField()  # definition sent to the LLM to classify this label
+    description = models.TextField()  # definition quoted in the label's question
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)  # audit only; see definition_updated_at

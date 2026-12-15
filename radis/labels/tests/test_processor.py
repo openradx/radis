@@ -121,3 +121,18 @@ def test_processor_truncates_large_failure_log(monkeypatch):
     assert task.message == "All 4 reports failed to label."
     assert task.log.count("Report ") == 2
     assert "… and 2 more" in task.log
+
+
+@pytest.mark.django_db(transaction=True)
+def test_queued_task_fails_clearly_when_labeling_is_off(labeling_off):
+    from radis.labels import processors
+
+    job = LabelingJobFactory.create(status=LabelingJob.Status.PENDING)
+    task = LabelingTaskFactory.create(job=job, status=AnalysisTask.Status.PENDING)
+    task.reports.add(ReportFactory.create())
+
+    processors.LabelingTaskProcessor(task).start()
+
+    task.refresh_from_db()
+    assert task.status == AnalysisTask.Status.FAILURE
+    assert "DECISION_MODEL_URL" in task.message

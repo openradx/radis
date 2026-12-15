@@ -108,3 +108,29 @@ def test_updated_old_report_creates_scan_job(monkeypatch):
 
     job = LabelingJob.objects.get(trigger=LabelingJob.Trigger.SCAN)
     assert delayed == [job.pk]
+
+
+@pytest.mark.django_db
+def test_scan_does_nothing_when_labeling_is_off(monkeypatch, labeling_off):
+    from radis.labels import tasks
+
+    LabelFactory.create(group=LabelGroupFactory.create())
+    frozen = timezone.now() - timedelta(hours=1)
+    LabelingScanCheckpoint.objects.create(last_scanned_at=frozen)
+    ReportFactory.create()
+
+    monkeypatch.setattr(LabelingJob, "delay", lambda self: None)
+    tasks.incremental_label_scan(_now_ts())
+
+    assert not LabelingJob.objects.exists()
+    # Unmoved, so switching labeling on later covers what was imported meanwhile.
+    assert LabelingScanCheckpoint.objects.get(pk=1).last_scanned_at == frozen
+
+
+@pytest.mark.django_db
+def test_scan_creates_no_checkpoint_when_labeling_is_off(labeling_off):
+    from radis.labels import tasks
+
+    tasks.incremental_label_scan(_now_ts())
+
+    assert not LabelingScanCheckpoint.objects.exists()

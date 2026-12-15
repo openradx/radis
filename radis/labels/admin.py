@@ -57,7 +57,7 @@ class _DefinitionConfirmAdmin(admin.ModelAdmin):
     def mark_stale(self, request: HttpRequest, queryset: QuerySet) -> HttpResponse | None:
         """Move definition_updated_at to now on the selected rows, after a page showing what
         that invalidates. The way to force a re-run when the definition text itself did not
-        change, for instance after a prompt change or a fix to how the gate is asked."""
+        change, for instance after another decision model was configured."""
         items = [(obj, self.definition_change_impact(obj)) for obj in queryset]
         total = sum(impact.count for _, impact in items)
         noun = items[0][1].noun if items else "result"
@@ -184,13 +184,13 @@ class LabelGroupAdmin(_DefinitionConfirmAdmin):
         details = [
             f"{yes} of them currently answer Yes. A Yes that flips to No removes that report's "
             "label results for this group; a No that flips to Yes classifies the group's active "
-            "labels for that report in one more LLM request. Results of reports whose answer "
+            "labels for that report in one more request. Results of reports whose answer "
             "does not flip stay fresh."
         ]
         if not Label.objects.filter(group=obj, active=True).exists():
             details.append(
                 "This group has no active label, so backfills skip it: its gate answers stay "
-                "stale, with no LLM calls, until one of its labels is active again."
+                "stale, with no requests, until one of its labels is active again."
             )
         return DefinitionChangeImpact(count=total, noun="gate answer", details=tuple(details))
 
@@ -209,7 +209,7 @@ class LabelAdmin(_DefinitionConfirmAdmin):
         if not obj.active:
             details = (
                 "This label is inactive, so backfills skip it: its results stay stale, with no "
-                "LLM calls, until it is active again.",
+                "requests, until it is active again.",
             )
         return DefinitionChangeImpact(
             count=LabelResult.objects.filter(label=obj).count(),
@@ -332,7 +332,7 @@ class LabelingJobAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request: HttpRequest, obj: object = None) -> bool:
         # Active jobs must be canceled first (cancel revokes their queued work) — deleting a
-        # running job would orphan in-flight LLM calls.
+        # running job would orphan in-flight requests.
         if isinstance(obj, LabelingJob) and obj.status in LabelingJob.ACTIVE_STATUSES:
             return False
         return super().has_delete_permission(request, obj)
@@ -383,6 +383,13 @@ class LabelingJobAdmin(admin.ModelAdmin):
     def run_backfill_view(self, request: HttpRequest) -> HttpResponseRedirect:
         changelist_url = reverse("admin:labels_labelingjob_changelist")
         if request.method != "POST":
+            return HttpResponseRedirect(changelist_url)
+        if not settings.DECISION_MODEL_URL:
+            self.message_user(
+                request,
+                "Labeling is switched off: DECISION_MODEL_URL is not set.",
+                level=messages.ERROR,
+            )
             return HttpResponseRedirect(changelist_url)
         try:
             # delay() inside the transaction so the job row and its queue row commit together —
