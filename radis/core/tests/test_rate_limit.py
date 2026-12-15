@@ -6,6 +6,7 @@ from radis.chats.utils.testing_helpers import make_connection_error, make_rate_l
 from radis.core.utils.rate_limit import (
     RateLimited,
     RateLimitGate,
+    UpstreamRateLimited,
     _parse_retry_after,
     run_through_gate,
     run_through_gate_async,
@@ -252,7 +253,38 @@ def test_run_through_gate_non_429_propagates_untouched():
         run_through_gate(gate, 300.0, fn, now=clock.now)
 
 
+def test_run_through_gate_waits_out_an_upstream_rate_limit():
+    clock = FakeClock()
+    gate = make_gate(clock)
+    calls = {"n": 0}
+
+    def fn():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise UpstreamRateLimited(30.0)
+        return "ok"
+
+    assert run_through_gate(gate, 300.0, fn, now=clock.now) == "ok"
+    assert clock.slept == [30.0]
+
+
 # --- run_through_gate_async ---
+
+
+@pytest.mark.asyncio
+async def test_run_through_gate_async_waits_out_an_upstream_rate_limit():
+    clock = FakeClock()
+    gate = make_gate(clock)
+    calls = {"n": 0}
+
+    async def fn():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise UpstreamRateLimited(None)
+        return "ok"
+
+    assert await run_through_gate_async(gate, 300.0, fn, now=clock.now) == "ok"
+    assert clock.slept == [5.0]
 
 
 @pytest.mark.asyncio
