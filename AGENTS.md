@@ -59,7 +59,7 @@ uv run cli db-backup                 # Backup database
 - **radis.notes/**: User annotations on reports for adding context.
 - **radis.chats/**: Chat functionality for interacting with reports using LLM.
 - **radis.extractions/**: Data extraction from reports using LLM. Models: `ExtractionJob`, `ExtractionTask`.
-- **radis.labels/**: LLM auto-labeling of reports. A per-group Yes/No gate screens applicability, then each active label is classified into one of five buckets (`PRESENT`/`LIKELY`/`POSSIBLE`/`ABSENT`/`UNMENTIONED`); the three surfacing buckets drive report-detail badges and the label filter in the search Filters panel. Models: `LabelGroup`, `Label`, `LabelResult`, `GateAnswer`, `LabelingScanCheckpoint`, `LabelingJob`, `LabelingTask`.
+- **radis.labels/**: Auto-labeling of reports with a decision model (a System One endpoint, not the LLM); off while `DECISION_MODEL_URL` is empty. A per-group Yes/No gate screens applicability, then each active label is classified into one of five buckets (`PRESENT`/`LIKELY`/`POSSIBLE`/`ABSENT`/`UNMENTIONED`); the three surfacing buckets drive report-detail badges and the label filter in the search Filters panel. Models: `LabelGroup`, `Label`, `LabelResult`, `GateAnswer`, `LabelingScanCheckpoint`, `LabelingJob`, `LabelingTask`.
 
 Shared utilities come from `adit-radis-shared` package (accounts, token auth, common utilities).
 
@@ -103,7 +103,7 @@ Key variables in `.env` (see `example.env`):
 - `LLM_BASE_URL`: Base URL of the OpenAI-compatible LLM endpoint (required, no default)
 - `LLM_API_KEY`: API key for that endpoint. It must be non-empty; a provider that ignores it accepts any placeholder (`example.env` sets `whatever`)
 - `LLM_DEFAULT_MODEL`: Model every feature uses unless overridden (required). Takes the form `model[?param=value&...]`; the params are merged into the request body, values are read as JSON where possible (`temperature=0` → number, `reasoning_effort=none` → string), and dotted keys nest (`chat_template_kwargs.enable_thinking=false`)
-- `LLM_CHATS_MODEL`, `LLM_QUERY_GENERATION_MODEL`, `LLM_EXTRACTIONS_MODEL`, `LLM_SUBSCRIPTIONS_MODEL`, `LLM_LABELING_MODEL`: Per-feature overrides, same form. Blank means use `LLM_DEFAULT_MODEL`
+- `LLM_CHATS_MODEL`, `LLM_QUERY_GENERATION_MODEL`, `LLM_EXTRACTIONS_MODEL`, `LLM_SUBSCRIPTIONS_MODEL`: Per-feature overrides, same form. Blank means use `LLM_DEFAULT_MODEL`
 
 - `SITE_NAME`, `SITE_DOMAIN`: Site framework settings
 - `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`: Initial superuser
@@ -145,12 +145,17 @@ Extractions (`radis.extractions`):
 
 Auto-labeling (`radis.labels`):
 
-- `LABELING_SYSTEM_PROMPT`: Generic per-label classification prompt. `$labels` (one `- name: description` line per label) and `$report` are substituted; an override missing either fails startup (`labels.E001`). Has a built-in default.
-- `LABELING_GATE_SYSTEM_PROMPT`: Generic group gate (Yes/No) prompt. Has a built-in default.
+- `DECISION_MODEL_URL`: Full URL of the System One decide endpoint (e.g. `http://host:8000/v1/systemone`), not a base URL. Empty (the default) switches labeling off. RADIS ships no such server
+- `DECISION_MODEL`: Decision model, same `model[?param=value&...]` form as the LLM models. Required when the URL is set
+- `DECISION_MODEL_API_KEY`: Sent as bearer token when set
+- `DECISION_MODEL_REQUEST_TIMEOUT_SECONDS`: Request timeout (default `60`). The rate-limit and transient-retry values are constants in `radis/settings/base.py`
+- `DECISION_MODEL_MAX_INPUT_TOKENS`: Only for a server that cuts long reports silently: an answer whose input token count reaches this value is rejected. Leave unset for D3, which rejects a long report itself
+- `LABELING_GATE_YES_THRESHOLD`: P(yes) from which a gate counts as Yes (default `0.5`)
+- `LABELING_LABEL_BATCH_SIZE`: Most label questions in one request (default `30`, 1..64)
 - `LABELING_JOB_PRIORITY`: Procrastinate priority for labeling jobs (default `1`).
 - `LABELING_TASK_BATCH_SIZE`: Reports per labeling task (default `100`).
-- `LABELING_LLM_CONCURRENCY_LIMIT`: Max concurrent LLM calls per task (default `2`).
-- `LABELING_GATE_BATCH_SIZE`: Groups screened per gate batch (default `10`).
+- `LABELING_CONCURRENCY_LIMIT`: Reports labeled concurrently per task (default `4`).
+- `LABELING_GATE_BATCH_SIZE`: Gate questions in one request (default `10`, 1..64).
 - `LABELING_SCAN_CRON`: Cron for the periodic incremental scan (default `0 2 * * *`).
 
 Worker-crash recovery (`radis.core`):
@@ -158,7 +163,7 @@ Worker-crash recovery (`radis.core`):
 - `ANALYSIS_STALLED_WORKER_GRACE_SECONDS`: Heartbeat silence before a worker counts as dead when repairing stale analysis tasks (default `30`; must never be set below 30 — Procrastinate itself declares workers stalled at 30 s).
 - `ANALYSIS_SWEEP_CRON`: Cron for the periodic sweep that repairs tasks left `IN_PROGRESS` by killed workers (default `* * * * *`).
 
-Labeling uses the shared core LLM client (`radis.core.utils.llm_client`); its timeout, rate-limit gate, and transient-retry knobs are the global `LLM_REQUEST_TIMEOUT_SECONDS`, `LLM_RATE_LIMIT_*`, and `LLM_TRANSIENT_RETRY_*` settings.
+Labeling uses its own client (`radis.core.utils.decision_client`) with its own rate-limit gate, so a 429 from the decision endpoint does not pause LLM calls or the other way round. Its tasks still run on the `llm` queue in `llm_worker`.
 
 PostgreSQL parallelism (compose-only overrides, not in `example.env` — set in `.env`
 only to override the compose file's default):
@@ -323,7 +328,9 @@ client.update_report("DOC-12345", {"body": "Updated findings..."}, upsert=True)
 
 ### Labels Not Appearing
 
+- Confirm `DECISION_MODEL_URL` is set: while it is empty, the scan does nothing and **Run backfill now** is refused
 - Confirm the label exists and is `active`
+- Check the log of the job's tasks in Django Admin. `HTTP 400` usually means the report exceeds the decision server's context length; it fails again on every backfill
 - Ensure a backfill has run or the periodic scan (`LABELING_SCAN_CRON`) has ticked since the label was created or the report was created/updated (any report update marks its labels stale and triggers re-labeling)
 - A label or group edit marks results stale only when its definition actually changed (`definition_updated_at`: a label's group, name or description; a group's gate question); a no-op save or an `active` toggle changes nothing; to force a re-run without a text change use the changelist action **Mark selected as stale**. Results stale because of a definition change are regenerated by a manual backfill; the periodic scan only reaches them on reports created or updated since its last run
 - Check the group gate was answered `YES` for the report (a `NO` gate skips per-label classification)

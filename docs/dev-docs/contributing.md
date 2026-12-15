@@ -30,13 +30,18 @@ The development server is then available on <http://localhost:8000>. File change
 
 ### LLM Setup
 
-RADIS runs no inference server. Everything AI-powered (chat, extractions, subscriptions, labeling)
-goes to the OpenAI-compatible endpoint configured by `LLM_BASE_URL` and `LLM_DEFAULT_MODEL`,
+RADIS runs no inference server. Chat, query generation, extractions and subscriptions
+go to the OpenAI-compatible endpoint configured by `LLM_BASE_URL` and `LLM_DEFAULT_MODEL`,
 without which the app refuses to start. `LLM_API_KEY` must be non-empty, but self-hosted providers
 such as Ollama ignore its value, so any placeholder will do (`example.env` sets `whatever`). Any
 endpoint that supports the OpenAI client and structured outputs will do — a commercial API, a
 server your group already runs, or Ollama on your own machine. `example.env` assumes the last of
 those.
+
+Labeling is the exception: it needs a decision model behind a System One endpoint, which Ollama does
+not offer. `DECISION_MODEL_URL` is empty in `example.env`, so labeling is off in development. To work
+on it, set that variable and `DECISION_MODEL` to a server that has one (see the Auto-Labeling section
+of the admin guide). The tests need no such server.
 
 #### Ollama on your machine
 
@@ -149,14 +154,14 @@ swapping models, clear the column and run `embed_pending` again.
 ### Choosing models per feature
 
 `LLM_DEFAULT_MODEL` covers everything, but each feature can have its own model where that is worth
-the money or the wait — `LLM_CHATS_MODEL`, `LLM_QUERY_GENERATION_MODEL`, `LLM_EXTRACTIONS_MODEL`,
-`LLM_SUBSCRIPTIONS_MODEL` and `LLM_LABELING_MODEL`. A blank one falls back to the default.
+the money or the wait — `LLM_CHATS_MODEL`, `LLM_QUERY_GENERATION_MODEL`, `LLM_EXTRACTIONS_MODEL`
+and `LLM_SUBSCRIPTIONS_MODEL`. A blank one falls back to the default.
 
 Request parameters are configured with the model, as a query string. In `.env`:
 
 ```dotenv
 LLM_DEFAULT_MODEL=qwen3.5:0.8b?reasoning_effort=none
-LLM_LABELING_MODEL=gpt-oss:20b?reasoning_effort=low&temperature=0
+LLM_EXTRACTIONS_MODEL=gpt-oss:20b?reasoning_effort=low&temperature=0
 ```
 
 Those parameters are merged into the request body, so standard OpenAI fields (`temperature`,

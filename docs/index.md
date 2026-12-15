@@ -49,7 +49,7 @@ RADIS serves as a comprehensive platform for managing radiology reports, enablin
 
 1. **Report Storage**: Securely store radiology reports with structured metadata
 2. **Advanced Search**: Full-text search with filters, or a semantic search by description when an embedding model is configured
-3. **Automated Labeling**: Large language models assign administrator-defined labels to reports for browsing and filtering
+3. **Automated Labeling**: A decision model assigns administrator-defined labels to reports for browsing and filtering
 4. **Data Extraction**: Extract structured fields from many reports at once and export them as CSV
 5. **Subscriptions**: Subscribe to searches and get notified when new matching reports arrive, with optional AI-based filtering and extraction
 6. **Collections and Notes**: Organize reports into custom collections and add personal notes for context

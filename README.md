@@ -37,7 +37,7 @@ The detailed documentation of RADIS can be found at <https://openradx.github.io/
 - **Intuitive Web Interface**: Simplified access to radiology reports stored in the application database through a user-friendly web portal.
 - **Advanced Text Search**: Full-text search with boolean operators and metadata filters, plus a semantic mode that finds reports by a description when an embedding model is configured.
 - **Seamless PACS Viewer Integration**: Direct access to PACS viewers with deep linking to relevant studies, leveraging the viewer's capabilities for a smooth workflow.
-- **Automated Labeling**: Large language models (LLMs) assign administrator-defined labels to reports, shown as badges and usable as a search filter.
+- **Automated Labeling**: A decision model assigns administrator-defined labels to reports, shown as badges and usable as a search filter.
 - **Structured Data Extraction**: Extraction jobs pull typed fields (text, numbers, booleans, selections) out of thousands of reports at once, with results exportable as CSV.
 - **Smart Notification System**: Subscription service that notifies users of new reports matching specific criteria, with optional LLM-based filter questions and data extraction per report.
 - **Report Chat**: Ask an AI assistant questions about an individual report in natural language.
