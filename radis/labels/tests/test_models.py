@@ -199,3 +199,14 @@ def test_probabilities_are_stored_in_four_bytes():
             "WHERE table_name = 'labels_labelresult' AND starts_with(column_name, 'p_')"
         )
         assert cursor.fetchall() == [("real",)] * 5
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("tiny", [1e-50, 1e-300])
+def test_a_probability_too_small_for_the_column_is_stored_as_zero(tiny):
+    result = LabelResultFactory.create(p_present=tiny, p_likely=1e-30)
+    gate = GateAnswerFactory.create(p_yes=tiny)
+    result.refresh_from_db()
+    gate.refresh_from_db()
+    assert (result.p_present, gate.p_yes) == (0.0, 0.0)
+    assert result.p_likely == pytest.approx(1e-30, abs=0)
