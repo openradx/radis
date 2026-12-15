@@ -151,5 +151,6 @@ def _read_decision(response: httpx2.Response) -> Decision | None:
     return Decision(
         answers=data["answers"],
         input_tokens=tokens if counted else None,
-        state_truncated=data.get("state_truncated") is True,
+        # Any other value counts as cut, so an unexpected one never passes for a whole report.
+        state_truncated=data.get("state_truncated") not in (None, False),
     )

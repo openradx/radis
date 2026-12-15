@@ -65,7 +65,7 @@ Follow these steps to safely update your RADIS installation:
 4. **Backup database**: Run `uv run cli db-backup` to create a database backup (see [Backups](../backups.md))
 5. **Remove stack**: Run `uv run cli stack-rm` to remove all Docker containers and services
 6. **Pull latest changes**: Run `git pull origin main` to fetch the latest code updates
-7. **Update environment**: Compare `example.env` with your `.env` file and add any new environment variables or update changed values. Pay particular attention to the `LLM_*`, `EMBEDDINGS_*`, `SEARCH_*`, `DECISION_MODEL*`, `LABELING_*`, and `ANALYSIS_*` groups, which are explained below. Keep `STACK_NAME` unchanged, otherwise a second stack is deployed next to the old one
+7. **Update environment**: Compare `example.env` with your `.env` file and add any new environment variables or update changed values. Pay particular attention to the `LLM_*`, `EMBEDDINGS_*`, `SEARCH_*`, `DECISION_MODEL*`, `LABELING_*`, and `ANALYSIS_*` groups, which are explained below. Keep `STACK_NAME` unchanged, otherwise a second stack is deployed next to the old one. If labeling still uses the LLM, also follow [Switching from LLM labeling](#switching-from-llm-labeling) now: the containers only read `.env` when they are deployed
 8. **Pull Docker images**: Run `uv run cli compose-pull` to download the latest Docker images
 9. **Deploy stack**: Run `uv run cli stack-deploy` to start all services with the updated image
 10. **Disable maintenance mode**: Uncheck "Maintenance" in **Project settings** and save
@@ -74,7 +74,6 @@ Depending on what changed, one of these follow-up steps may be needed after the 
 
 - If you enabled or changed the embedding model, backfill the vectors of existing reports (see [Embeddings and search](#embeddings-and-search))
 - If you added or changed labels, run a labeling backfill (see [Auto-Labeling](#auto-labeling))
-- If labeling still used the LLM before the update, set up the decision model (see [Switching from LLM labeling](#switching-from-llm-labeling)); until then labeling is off
 
 Tasks that were interrupted by the restart are repaired automatically (see [Background Workers](#background-workers-and-crash-recovery)).
 
@@ -408,7 +407,7 @@ RADIS stores the probabilities and the model name with each result. They are sho
 2. Navigate to **Labels** → **Labels** and add labels to the group. Write the description as the definition you would give a radiologist; it is quoted in the question next to the label name, with line breaks collapsed to spaces
 3. Run a backfill (see below) so that existing reports are labeled
 
-A label's existing results become **stale** only when its definition changes: its name or description (the text the decision model sees) or its group (which decides the gate its results were produced under). Likewise, a group's gate answers become stale only when its gate question changes (the decision model never sees a group's name); the results of its labels are not affected. Toggling a label's Active flag or saving without changes invalidates nothing. Before a definition change is saved, Django Admin shows a confirmation page, if any results (or gate answers) exist, with their number, since regenerating them costs roughly one request per affected report. To force a re-run without changing any text, for example after switching to another decision model, select the labels or groups in the changelist and choose the **Mark selected as stale** action; it shows the same counts first, and the next backfill regenerates them. Stale results keep surfacing (with a greyed-out badge) until a backfill regenerates them; the periodic scan only reaches them on reports created or updated since its last run, since it selects reports, not labels. One exception: after moving a label to another group, its results on reports whose new gate answers No are never regenerated, since backfills skip groups gated No; they stay greyed out until those reports are updated. Deactivating a label stops new classifications, but results already assigned remain visible on the reports; backfills skip inactive labels, so their stale results are only regenerated once the label is active again.
+A label's existing results become **stale** only when its definition changes: its name or description (the text the decision model sees) or its group (which decides the gate its results were produced under). Likewise, a group's gate answers become stale only when its gate question changes (the decision model never sees a group's name); the results of its labels are not affected. Toggling a label's Active flag or saving without changes invalidates nothing. Before a definition change is saved, Django Admin shows a confirmation page, if any results (or gate answers) exist, with their number, since regenerating them costs one or more requests per affected report. To force a re-run without changing any text, for example after switching to another decision model, select the labels or groups in the changelist and choose the **Mark selected as stale** action; it shows the same counts first, and the next backfill regenerates them. Stale results keep surfacing (with a greyed-out badge) until a backfill regenerates them; the periodic scan only reaches them on reports created or updated since its last run, since it selects reports, not labels. One exception: after moving a label to another group, its results on reports whose new gate answers No are never regenerated, since backfills skip groups gated No; they stay greyed out until those reports are updated. Deactivating a label stops new classifications, but results already assigned remain visible on the reports; backfills skip inactive labels, so their stale results are only regenerated once the label is active again.
 
 ### Backfill and Periodic Scan
 
@@ -417,21 +416,24 @@ Labeling runs as background jobs on the `llm` queue:
 - **Periodic scan**: Every night (`LABELING_SCAN_CRON`, default `0 2 * * *`) RADIS labels all reports that were created or updated since the last scan. The first scan after installation only records a checkpoint; reports that existed before are not labeled until you run a backfill
 - **Backfill**: In Django Admin, navigate to **Labels** → **Labeling jobs** and click **Run backfill now**. This labels every report with a missing or stale result for any active label. The job is safe to cancel and restart. Only one labeling job can be active at a time; the scan skips its tick while a backfill runs
 
-The **Labeling jobs** page shows all jobs with their trigger (Periodic scan or Manual backfill) and status; a job can be canceled from its detail page. **Label results**, **Gate answers**, and **Labeling tasks** are available read-only for inspection. A task ends with status Warning when some of its reports could not be labeled and Failure when none could, which usually points to an outage of the decision endpoint. The task's log names each failed report and the reason, without report text.
+The **Labeling jobs** page shows all jobs with their trigger (Periodic scan or Manual backfill) and status; a job can be canceled from its detail page. **Label results**, **Gate answers**, and **Labeling tasks** are available read-only for inspection. A task ends with status Warning when some of its reports could not be labeled and Failure when none could, which points to an outage of the decision endpoint or to a task that holds only reports that are too long (see below). The task's log names each failed report and the reason, without report text.
 
 To check the corpus-wide state (checkpoint, per-label and per-gate counts, stale counts), run the `labels_status` management command (see [Running Management Commands](#running-management-commands)). The checkpoint alone is also visible in Django Admin under **Labels** → **Labeling scan checkpoints**.
 
 Tuning variables in `.env`: `LABELING_TASK_BATCH_SIZE`, `LABELING_CONCURRENCY_LIMIT` (reports labeled concurrently per task), `LABELING_GATE_BATCH_SIZE` and `LABELING_LABEL_BATCH_SIZE` (questions per request, at most 64), `LABELING_GATE_YES_THRESHOLD` (P(yes) from which a gate counts as Yes, default `0.5`; lower it if groups are skipped too often), and `LABELING_JOB_PRIORITY`. A changed threshold applies to gate answers given from then on.
 
-A task log entry with `HTTP 400` usually means that the report is longer than the server accepts (`--max-model-len` in vLLM). Such a report gets no new labels, is tried again by every backfill, and makes that backfill end with Warning.
+A task log entry with `HTTP 400` usually means that the report is longer than the server accepts (`--max-model-len` in vLLM). The rejected request stores nothing, while labels stored by earlier requests stay. Every backfill tries such a report again. It then ends with Warning, or with Failure when a task holds only such reports, which is usual once the rest of the archive is labeled.
 
 ### Switching from LLM labeling
 
-Earlier versions labeled reports with the LLM. When updating from one:
+Earlier versions labeled reports with the LLM. When updating from one, change `.env` before you deploy; after a later change, run `uv run cli stack-deploy` again:
 
 1. Set `DECISION_MODEL_URL` and `DECISION_MODEL`; otherwise labeling is off
-2. Rename `LABELING_LLM_CONCURRENCY_LIMIT` to `LABELING_CONCURRENCY_LIMIT`. Remove the labeling model override and the two labeling prompt settings, which no longer exist
-3. Time a few hundred reports on a staging system before a backfill of the whole archive
+2. Check `LABELING_GATE_BATCH_SIZE`: RADIS refuses to start with a value outside 1 to 64
+3. Rename `LABELING_LLM_CONCURRENCY_LIMIT` to `LABELING_CONCURRENCY_LIMIT`
+4. Remove `LLM_LABELING_MODEL`, `LABELING_SYSTEM_PROMPT` and `LABELING_GATE_SYSTEM_PROMPT`, which no longer exist
+
+Time a few hundred reports on a staging system before a backfill of the whole archive.
 
 Results the LLM produced stay as they are and keep their badges. In **Label results** and **Gate answers** they are the ones under **No model recorded (LLM)** in the decision model filter. To replace them, select the labels and the label groups in their changelists, choose **Mark selected as stale**, and run a backfill.
 

@@ -111,9 +111,13 @@ def test_the_configured_timeout_applies(server, settings):
     assert server.requests[0].extensions["timeout"]["read"] == 12.5
 
 
-def test_reads_state_truncated(server):
-    server.reply(ok(state_truncated=True))
-    assert decide().state_truncated is True
+@pytest.mark.parametrize(
+    ("sent", "truncated"),
+    [(True, True), (1, True), ("true", True), (False, False), (None, False)],
+)
+def test_reads_state_truncated(server, sent, truncated):
+    server.reply(ok(state_truncated=sent))
+    assert decide().state_truncated is truncated
 
 
 def test_missing_token_count_is_none(server):

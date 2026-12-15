@@ -184,8 +184,8 @@ class LabelGroupAdmin(_DefinitionConfirmAdmin):
         details = [
             f"{yes} of them currently answer Yes. A Yes that flips to No removes that report's "
             "label results for this group; a No that flips to Yes classifies the group's active "
-            "labels for that report in one more request. Results of reports whose answer "
-            "does not flip stay fresh."
+            "labels for that report in one or more further requests. Results of reports whose "
+            "answer does not flip stay fresh."
         ]
         if not Label.objects.filter(group=obj, active=True).exists():
             details.append(
@@ -243,14 +243,16 @@ class DecisionModelFilter(admin.SimpleListFilter):
         return choices
 
     def queryset(self, request: HttpRequest, queryset: QuerySet) -> QuerySet:
-        current = settings.DECISION_MODEL.model if settings.DECISION_MODEL is not None else ""
+        current = settings.DECISION_MODEL.model if settings.DECISION_MODEL is not None else None
         match self.value():
             case "none":
                 return queryset.filter(decision_model="")
             case "current":
+                if current is None:  # a link saved while a model was configured
+                    return queryset.none()
                 return queryset.filter(decision_model=current)
             case "other":
-                return queryset.exclude(decision_model__in=["", current])
+                return queryset.exclude(decision_model__in=["", current or ""])
         return queryset
 
 

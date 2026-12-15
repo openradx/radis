@@ -797,6 +797,7 @@ def _resolve_decision_model_url() -> str:
         return ""
     try:
         parts = urlsplit(url)
+        _ = parts.port  # raises ValueError for a port that is no number or out of range
         usable = parts.scheme in ("http", "https") and bool(parts.hostname)
     except ValueError:
         usable = False

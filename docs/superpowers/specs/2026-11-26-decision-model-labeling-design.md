@@ -244,7 +244,8 @@ Reports that do not fit:
 A replacement server must therefore reject an over-long report, flag it, or be covered by that
 setting; the admin guide states this as a requirement on the endpoint.
 
-A report too long to fit fails again on every manual backfill, which then ends WARNING. The
+A report too long to fit fails again on every manual backfill, which then ends WARNING, or
+FAILURE when a task holds only such reports. The
 user accepted this for now (2026-11-26); RADIS keeps no record of such reports. The task log
 names them and the admin guide explains the cause.
 

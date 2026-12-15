@@ -19,7 +19,10 @@ def test_blank_url_switches_labeling_off(monkeypatch):
     assert _resolve_decision_model("") is None
 
 
-@pytest.mark.parametrize("url", ["gpu:8000/v1/systemone", "ftp://gpu/x", "http://"])
+@pytest.mark.parametrize(
+    "url",
+    ["gpu:8000/v1/systemone", "ftp://gpu/x", "http://", "http://gpu:80a0/x", "http://gpu:99999/x"],
+)
 def test_unusable_url_is_a_boot_error(monkeypatch, url):
     monkeypatch.setenv("DECISION_MODEL_URL", url)
     with pytest.raises(ImproperlyConfigured, match="DECISION_MODEL_URL"):

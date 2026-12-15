@@ -988,5 +988,9 @@ def test_decision_model_filter_offers_no_current_model_when_none_is_configured(c
     assert b"decision_model=none" in response.content
     assert b"decision_model=current" not in response.content
 
+    # A saved link still carries the choice, and must not list the results of the LLM.
+    response = client.get(url, {"decision_model": "current"})
+    assert not response.context["cl"].result_list
+
     response = client.get(url, {"decision_model": "other"})
     assert [obj.pk for obj in response.context["cl"].result_list] == [by_other.pk]
