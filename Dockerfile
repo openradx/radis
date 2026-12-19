@@ -1,7 +1,7 @@
 # Ideas from https://docs.astral.sh/uv/guides/integration/docker/
 # and https://hynek.me/articles/docker-uv/
 
-FROM python:3.14-bookworm@sha256:79db614891363dab29381bf6fd091cad93450a35e6dc2305465e327d7796bb0d AS builder-base
+FROM python:3.14-bookworm@sha256:93874800e80b1b5e6ad80d72bcbff3a022b9394ebdd5b4799afd69cf6b5be014 AS builder-base
 
 ENV PYTHONUNBUFFERED=1 \
   PYTHONDONTWRITEBYTECODE=1 \
