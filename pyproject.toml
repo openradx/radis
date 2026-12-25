@@ -98,7 +98,7 @@ default-groups = ["dev", "client", "docs"]
 constraint-dependencies = ["autobahn<25.11.1"]
 
 [tool.uv.sources]
-adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", tag = "0.29.0" }
+adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", rev = "2806a5d3e8f2c9f491ea1466d7aaa436fb8a2ddc" }
 radis-client = { path = "./radis-client", editable = true }
 
 [tool.pyright]
