@@ -12,10 +12,10 @@ cd radis_prod  # or whatever you named your production folder
 uv sync
 cp ./example.env ./.env  # set ENVIRONMENT=production and adjust the variables (see below)
 uv run cli compose-pull  # pulls the Docker image (RADIS_IMAGE, default ghcr.io/openradx/radis:latest)
-uv run cli stack-deploy  # starts the Docker Swarm stack
+uv run cli compose-up  # starts the containers in the background
 ```
 
-`stack-deploy` refuses to run unless `ENVIRONMENT=production` is set in `.env`. It does not build anything; the stack runs the pre-built image named by `RADIS_IMAGE`.
+With `ENVIRONMENT=production` in `.env`, `compose-up` does not build anything; the containers run the pre-built image named by `RADIS_IMAGE`.
 
 ### Environment Variables
 
@@ -32,7 +32,7 @@ All settings are read from `.env`; the comments in `example.env` describe every 
 Optional tuning: `RADIS_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host), `BACKUP_CRON` and `BACKUP_ENABLED`, `TIME_ZONE`, the `EMBEDDINGS_*` and `SEARCH_*` groups (see [Embeddings and search](#embeddings-and-search)), the `LABELING_*` group (see [Auto-Labeling](#auto-labeling)), `ANALYSIS_STALLED_WORKER_GRACE_SECONDS` and `ANALYSIS_SWEEP_CRON` (see [Background Workers](#background-workers-and-crash-recovery)), `OTEL_EXPORTER_OTLP_ENDPOINT`, and `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` behind a proxy.
 
 !!! warning "No quotes in .env"
-    Values must not be wrapped in quotes; Docker Swarm treats them as part of the value, and `stack-deploy` refuses to run when it finds any.
+    Values must not be wrapped in quotes; they are passed to the containers as part of the value, and `compose-up` refuses to run when it finds any.
 
 ### Email
 
@@ -47,13 +47,13 @@ Subjects are prefixed with `[RADIS]`. To check the settings, run the `send_test_
 
 ### Running Management Commands
 
-Some sections below ask you to run a management command (`embed_pending`, `labels_status`, `sweep_stale_tasks`, `send_test_mail`). They run inside the `web` container. In production the stack runs under Docker Swarm, so find the container first:
+Some sections below ask you to run a management command (`embed_pending`, `labels_status`, `sweep_stale_tasks`, `send_test_mail`). They run inside the `web` container. In production:
 
 ```terminal
-docker exec -it $(docker ps -q -f name=radis_prod_web | head -n1) ./manage.py labels_status
+docker exec -it radis_prod-web-1 ./manage.py labels_status
 ```
 
-`radis_prod` is the stack name (`STACK_NAME`, default `radis_prod`). In development `docker compose exec web ./manage.py labels_status` does the same.
+`radis_prod` is the stack name (`STACK_NAME`, default `radis_prod`). In development use `radis_dev-web-1`.
 
 ## Updating RADIS
 
@@ -63,12 +63,15 @@ Follow these steps to safely update your RADIS installation:
 2. **Enable maintenance mode**: In Django Admin, navigate to **Common** → **Project settings**, check "Maintenance" and save
 3. **Navigate to the production folder** (e.g. `radis_prod`, or whatever you named it)
 4. **Backup database**: Run `uv run cli db-backup` to create a database backup (see [Backups](../backups.md))
-5. **Remove stack**: Run `uv run cli stack-rm` to remove all Docker containers and services
+5. **Stop the containers**: Run `uv run cli compose-down` to remove all Docker containers
 6. **Pull latest changes**: Run `git pull origin main` to fetch the latest code updates
 7. **Update environment**: Compare `example.env` with your `.env` file and add any new environment variables or update changed values. Pay particular attention to the `LLM_*`, `EMBEDDINGS_*`, `SEARCH_*`, `LABELING_*`, and `ANALYSIS_*` groups, which are explained below. Keep `STACK_NAME` unchanged, otherwise a second stack is deployed next to the old one
 8. **Pull Docker images**: Run `uv run cli compose-pull` to download the latest Docker images
-9. **Deploy stack**: Run `uv run cli stack-deploy` to start all services with the updated image
+9. **Start the containers**: Run `uv run cli compose-up` to start all services with the updated image. It returns when the migrations are done and the web service is healthy
 10. **Disable maintenance mode**: Uncheck "Maintenance" in **Project settings** and save
+
+!!! danger "Do not remove the volumes"
+    `uv run cli compose-down -- -v` deletes the volumes including the database.
 
 Depending on what changed, one of these follow-up steps may be needed after the stack is up:
 
@@ -76,6 +79,26 @@ Depending on what changed, one of these follow-up steps may be needed after the 
 - If you added or changed labels, run a labeling backfill (see [Auto-Labeling](#auto-labeling))
 
 Tasks that were interrupted by the restart are repaired automatically (see [Background Workers](#background-workers-and-crash-recovery)).
+
+## Migrating from Docker Swarm
+
+Earlier versions ran as a Docker Swarm stack. They now run with Docker Compose, which needs Docker Engine 25 and Docker Compose 2.30 or later. The volumes, and with them the database, are kept as long as `STACK_NAME` stays the same. Follow the update steps above with these differences:
+
+1. **Remove the Swarm stack** in step 5 with `docker stack rm radis_prod` (or `uv run cli stack-rm` before pulling the changes) and wait until `docker ps` lists none of its containers anymore. Two PostgreSQL servers on the same volume would corrupt the database, so `compose-up` refuses to run while the Swarm stack is up.
+2. **Renew `docker-compose.override.yml`** from `docker-compose.override.yml.example` if you use the observability overlay. If `docker network inspect openradx-observability` shows an overlay network, it must be attachable (`"Attachable": true`), otherwise recreate it.
+3. **Clean up `.env`**: `WAIT_POSTGRES_TIMEOUT` and `WAIT_INIT_TIMEOUT` are no longer used.
+4. **Adjust your own scripts** that address containers by name: `radis_prod_web.1.<id>` is now `radis_prod-web-1`.
+
+!!! note "Already pulled the changes?"
+    The running Swarm stack is not affected by the new files, so there is no need to go back. But the updated CLI no longer finds its containers: `db-backup` stops with "Web container is not running", `compose-down` does not stop the stack, and `stack-rm` no longer exists. Create the backup directly in the old web container, then continue with `docker stack rm radis_prod` as described above:
+
+    ```bash
+    docker exec --env DJANGO_SETTINGS_MODULE=radis.settings.production $(docker ps -q --filter label=com.docker.swarm.service.name=radis_prod_web | head -n1) ./manage.py dbbackup --clean -v 2
+    ```
+
+    If you set your own `STACK_NAME`, use it instead of `radis_prod`.
+
+On the first start Compose warns that the volumes were "not created by Docker Compose"; this is expected. When no other Swarm stack runs on the server, Swarm mode can be turned off with `docker swarm leave --force`.
 
 ## LLM and Embeddings Configuration
 
@@ -135,9 +158,9 @@ minutes with `16GB` and 7 workers), and size `POSTGRES_SHM_SIZE_BYTES` at
 least as large as that memory value -- the parallel build pre-allocates it in
 `/dev/shm`, and other parallel queries can fail with "could not resize shared
 memory segment" while it runs. Plan the
-maintenance window around all of that, and do not shorten `WAIT_INIT_TIMEOUT`
-(default one hour, see the compose files) below the expected migration time --
-the services that wait on `init` exit when that timeout expires.
+maintenance window around all of that, and do not interrupt `compose-up`: it
+waits for the migrations in `init` without a timeout and starts the other
+services afterwards. If it was interrupted, run it again.
 
 Keep the web tier stopped for the whole migration, which steps 5 and 9 above
 already do -- do not start it early to "check on progress". While that

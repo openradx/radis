@@ -43,7 +43,6 @@ dependencies = [
     "pycountry>=24.6.1",
     "pyparsing>=3.2.1",
     "Twisted[tls,http2]>=24.11.0",
-    "wait-for-it>=2.3.0",
     "watchfiles>=1.0.4",
     "whitenoise>=6.9.0",
     "xlsxwriter>=3.2.2",
