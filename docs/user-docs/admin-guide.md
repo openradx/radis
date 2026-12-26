@@ -32,7 +32,7 @@ All settings are read from `.env`; the comments in `example.env` describe every 
 Optional tuning: `RADIS_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host), `BACKUP_CRON` and `BACKUP_ENABLED`, `TIME_ZONE`, the `EMBEDDINGS_*` and `SEARCH_*` groups (see [Embeddings and search](#embeddings-and-search)), the `LABELING_*` group (see [Auto-Labeling](#auto-labeling)), `ANALYSIS_STALLED_WORKER_GRACE_SECONDS` and `ANALYSIS_SWEEP_CRON` (see [Background Workers](#background-workers-and-crash-recovery)), `OTEL_EXPORTER_OTLP_ENDPOINT`, and `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` behind a proxy.
 
 !!! warning "No quotes or variables in .env"
-    Values must not be wrapped in quotes; they are passed to the containers as part of the value, and `compose-up` refuses to run when it finds any. Variables like `${HOME}` are not replaced, so write out the paths.
+    Values must not be wrapped in quotes; they are passed to the containers as part of the value, and `compose-up` refuses to run when it finds any. Variables like `${HOME}` are not replaced, so write out the paths. Comments must be on their own line: in `POSTGRES_PASSWORD=secret # comment` the comment becomes part of the password for some of the containers, and the database rejects it.
 
 ### Email
 
@@ -84,10 +84,12 @@ Tasks that were interrupted by the restart are repaired automatically (see [Back
 
 Earlier versions ran as a Docker Swarm stack. They now run with Docker Compose, which needs Docker Engine 25 and Docker Compose 2.30 or later. The volumes, and with them the database, are kept as long as `STACK_NAME` stays the same. Follow the update steps above with these differences:
 
-1. **Remove the Swarm stack** in step 5 with `docker stack rm radis_prod` (or `uv run cli stack-rm` before pulling the changes) and wait until `docker ps` lists none of its containers anymore. Two PostgreSQL servers on the same volume would corrupt the database, so `compose-up` refuses to run while the Swarm stack is up.
-2. **Renew `docker-compose.override.yml`** from `docker-compose.override.yml.example` if you use the observability overlay. If `docker network inspect openradx-observability` shows an overlay network, it must be attachable (`"Attachable": true`), otherwise recreate it.
-3. **Clean up `.env`**: `WAIT_POSTGRES_TIMEOUT` and `WAIT_INIT_TIMEOUT` are no longer used.
-4. **Adjust your own scripts** that address containers by name: `radis_prod_web.1.<id>` is now `radis_prod-web-1`.
+1. **Check the new image** before you stop anything: `docker pull ghcr.io/openradx/radis:latest`, then `docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' ghcr.io/openradx/radis:latest` must show a version newer than 0.9.0 (use your own image if you set `RADIS_IMAGE`). Older images don't work behind the new proxy, and the site would stay down.
+2. **Remove the Swarm stack** in step 5 with `docker stack rm radis_prod` (or `uv run cli stack-rm` before pulling the changes). If you set your own `STACK_NAME`, e.g. for a staging stack, use it instead of `radis_prod`, otherwise you stop the wrong stack. Wait until `docker ps` lists none of its containers anymore. Two PostgreSQL servers on the same volume would corrupt the database, so `compose-up` refuses to run while the Swarm stack is up.
+3. **Renew `docker-compose.override.yml`** from `docker-compose.override.yml.example` if you use the observability overlay. If `docker network inspect openradx-observability` shows an overlay network, it must be attachable (`"Attachable": true`), otherwise recreate it.
+4. **Clean up `.env`**: `WAIT_POSTGRES_TIMEOUT` and `WAIT_INIT_TIMEOUT` are no longer used.
+5. **Check the proxy**: Unlike Swarm, Compose passes the proxies in `~/.docker/config.json` to the containers. Requests to the LLM, including report texts, then go through this proxy unless the host is excluded. If you don't want that, set the proxy variables in `.env` as described in `example.env`.
+6. **Adjust your own scripts** that address containers by name: `radis_prod_web.1.<id>` is now `radis_prod-web-1`.
 
 !!! note "Already pulled the changes?"
     The running Swarm stack is not affected by the new files, so there is no need to go back. But the updated CLI no longer finds its containers: `db-backup` stops with "Web container is not running", `compose-down` does not stop the stack, and `stack-rm` no longer exists. Create the backup directly in the old web container, then continue with `docker stack rm radis_prod` as described above:
