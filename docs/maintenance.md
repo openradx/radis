@@ -16,11 +16,11 @@ There are different things that can be upgraded:
 ## Stray inference containers
 
 RADIS sends all inference to the endpoint in `LLM_BASE_URL` and runs no inference server of
-its own. Docker keeps containers and Swarm services that the compose files do not define,
+its own. Docker keeps containers that the compose files do not define,
 so a deployment that still runs one needs it cleaned up by hand.
 
-**Development**: pass `--remove-orphans`, which removes containers of this project that
-the compose files no longer define:
+Pass `--remove-orphans`, which removes containers of this project that the compose files
+no longer define:
 
 ```terminal
 uv run cli compose-down -- --remove-orphans
@@ -28,23 +28,6 @@ uv run cli compose-down -- --remove-orphans
 
 A model cache volume of such a container outlives it; find it with `docker volume ls` and
 remove it with `docker volume rm`.
-
-**Production (Docker Swarm)**: pass `--prune`, which removes services the deployment no
-longer declares. Only do so when deploying the complete set of compose files, since Swarm
-removes every service the deployment does not mention:
-
-```terminal
-uv run cli stack-deploy -- --prune
-```
-
-To look first, or to clean up without redeploying:
-
-```terminal
-docker service ls                     # look for a service the compose files do not define
-docker service rm <service>
-docker volume ls                      # and its model volume, on each node that holds one
-docker volume rm <volume>
-```
 
 ## Search language configs
 
