@@ -106,7 +106,7 @@ Key variables in `.env` (see `example.env`):
 - `LLM_CHATS_MODEL`, `LLM_QUERY_GENERATION_MODEL`, `LLM_EXTRACTIONS_MODEL`, `LLM_SUBSCRIPTIONS_MODEL`, `LLM_LABELING_MODEL`: Per-feature overrides, same form. Blank means use `LLM_DEFAULT_MODEL`
 
 - `SITE_NAME`, `SITE_DOMAIN`: Site framework settings
-- `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`: Initial superuser
+- `SUPERUSER_USERNAME`, `SUPERUSER_EMAIL`, `SUPERUSER_PASSWORD`, `SUPERUSER_AUTH_TOKEN`: Superuser created by `create_superuser`
 
 Embeddings and search tuning (`radis.pgsearch`):
 
@@ -220,36 +220,73 @@ If a stack fails because a host port is taken ("port is already allocated", "add
 - **Factories**: factory-boy with Faker for test data generation
 - **Timeout**: 60 seconds per test
 
+## Pull Requests
+
+- Before opening a pull request with a larger change, run a structured code review of the whole
+  diff (in Claude Code: `/code-review`). Larger means anything that changes behaviour beyond a
+  few obvious lines. In doubt, review.
+- Add a security review (`/security-review`), whatever the size, if the change touches
+  authentication or tokens, which reports a user may see (groups, withdrawn reports), the report
+  API, what is sent to the LLM or embedding endpoint or secrets, or adds a third-party component.
+- Fix what the reviews find, or say why not. Minor findings count too if the fix is cheap.
+- Every commit after the review is reviewed too, also before the pull request is open, but only
+  for what it changed. Run `/code-review <first>^..<last>` if it changes behaviour beyond a few
+  obvious lines, or a prompt or an instruction for agents beyond a typo. Otherwise read the diff;
+  in doubt, run the review. For a merge with conflicts, review the output of
+  `git show --remerge-diff <merge>`. If a commit touches what the security review is for, also run
+  `/security-review`, which always reads the whole branch as committed. Do this unasked, before
+  you report the work as done, and say which you did.
+- The description says what each review found, what was done about it, and what was not tested.
+
 ## API Examples
 
 Using `radis-client` for programmatic access:
 
 ```python
-from radis_client import RadisClient
+from datetime import UTC, date, datetime
+
+from radis_client import RadisClient, ReportData
 
 # Initialize client
 client = RadisClient(server_url="https://radis.example.com", auth_token="your-token")
 
-# Create a new report
-report = client.create_report({
-    "document_id": "DOC-12345",
-    "patient_id": "PAT-001",
-    "patient_birth_date": "1980-01-15",
-    "patient_sex": "M",
-    "study_datetime": "2024-03-15T10:30:00",
-    "study_description": "CT Thorax",
-    "body": "Findings: No acute abnormality...",
-    "groups": ["radiology"]
-})
+# Create a new report (every field is required)
+data = ReportData(
+    document_id="DOC-12345",
+    language="en",
+    # Group IDs, not names. The token's user must be staff and, unless a superuser, in these groups
+    groups=[1],
+    pacs_aet="PACS1",
+    pacs_name="Main PACS",
+    pacs_link="https://pacs.example.com/studies/1.2.3",
+    patient_id="PAT-001",
+    patient_birth_date=date(1980, 1, 15),
+    patient_sex="M",
+    study_description="CT Thorax",
+    study_datetime=datetime(2024, 3, 15, 10, 30, tzinfo=UTC),
+    study_instance_uid="1.2.3",
+    accession_number="ACC-001",
+    modalities=["CT"],
+    metadata={"series_instance_uid": "1.2.3.4"},
+    body="Findings: No acute abnormality...",
+)
+report = client.create_report(data)
 
 # Retrieve a report
 report = client.retrieve_report("DOC-12345", full=True)
 
-# Update a report (with upsert)
-client.update_report("DOC-12345", {"body": "Updated findings..."}, upsert=True)
+# Update a report (always the full report, partial updates are not supported)
+data.body = "Updated findings..."
+client.update_report("DOC-12345", data, upsert=True)
 ```
 
 ## Troubleshooting
+
+Plain `docker compose` does not find the project, and the compose files require `PROJECT_VERSION`
+(any value will do). Where a command below says `docker compose`, run
+`PROJECT_VERSION=dev docker compose -f docker-compose.base.yml -f docker-compose.dev.yml -p radis_dev`
+instead. If `.env` sets `STACK_NAME`, as in every worktree, put that name after `-p` instead,
+or you reach the main checkout's stack.
 
 ### Search Not Returning Expected Results
 
@@ -310,7 +347,9 @@ client.update_report("DOC-12345", {"body": "Updated findings..."}, upsert=True)
 ### Report Import Issues
 
 - Validate document_id is unique
-- Check required fields: document_id, patient_id, body
+- Check that all fields are sent (see "API Examples"). Only `pacs_link`, `study_description`,
+  `study_instance_uid`, `accession_number`, `modalities` and `metadata` may be empty
+- Check the token's user is staff, otherwise the API answers 403
 - Verify group exists and user has access
 - Check date formats match ISO 8601
 
