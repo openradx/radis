@@ -1,5 +1,5 @@
 x-app: &default-app
-  image: ${RADIS_IMAGE:-ghcr.io/openradx/radis:latest}
+  image: ${RADIS_IMAGE:-ghcr.io/openradx/radis:latest@sha256:5d2d87c9c741a58f4768362d660ef15487e5ef93dc9bf0239d7f10ff751c1a29}
   volumes:
     - web_data:/var/www/web
     - ${SSL_SERVER_CERT_FILE:?}:/etc/web/ssl/cert.pem
