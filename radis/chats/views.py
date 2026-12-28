@@ -175,7 +175,8 @@ async def chat_create_view(request: AuthenticatedHttpRequest) -> HttpResponse:
 
     return render(
         request,
-        "chats/chat.html",
+        # An invalid form was posted by HTMX, which must not get a whole page to swap in
+        "chats/_chat.html" if request.method == "POST" else "chats/chat.html",
         {"chat": None, "report": report, "chat_messages": [], "form": form},
     )
 
