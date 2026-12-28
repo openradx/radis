@@ -261,6 +261,25 @@ async def test_create_chat_post_without_htmx_is_rejected():
     assert await database_sync_to_async(Chat.objects.count)() == 0
 
 
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_create_chat_with_blank_prompt_renders_the_form_error():
+    user = await database_sync_to_async(UserFactory.create)(is_active=True)
+    client = await _login(user)
+
+    openai_mock, capture = make_capturing_async_openai_mock("answer", "title")
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
+        resp = await client.post(
+            reverse("chat_create"), data={"prompt": " ", "report_id": ""}, headers=HX_HEADERS
+        )
+
+    assert resp.status_code == 200
+    content = resp.content.decode()
+    assert_is_chat_partial(content)
+    assert "This field is required." in content
+    assert capture.calls == []
+
+
 # --------------------------------------------------------------------------- #
 # chat_update_view (multi-turn history)
 # --------------------------------------------------------------------------- #
