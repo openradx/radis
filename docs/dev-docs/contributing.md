@@ -195,7 +195,7 @@ uv run cli compose-up  # restart containers (migrations run automatically)
 
 !!! note "Development vs Production"
     **Development**: Use `uv run cli compose-up` for local development.
-    **Production**: Use `uv run cli stack-deploy` for production deployment with Docker Swarm.
+    **Production**: Use `uv run cli compose-up` with `ENVIRONMENT=production` in `.env`.
 
 ## Reporting Issues
 

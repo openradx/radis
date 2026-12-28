@@ -82,7 +82,9 @@ Analysis operations follow a Job -> Task pattern (similar to ADIT):
 
 ### Docker Services
 
+- **init**: One-shot bootstrap (`migrate`, superuser, in dev also example data) after `postgres` is healthy; the other app services wait until it succeeded (`depends_on`)
 - **web**: Django dev server with Daphne (port 8000)
+- **proxy**: Only in production: Caddy on 80/443, terminates TLS and balances the web replicas (`caddy/Caddyfile`)
 - **default_worker**: General background task processor (Procrastinate queue: `default`)
 - **llm_worker**: LLM-specific task processor (Procrastinate queue: `llm`)
 - **embeddings_worker**: Embedding task processor (Procrastinate queue: `embeddings`)
