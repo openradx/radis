@@ -287,8 +287,9 @@ client.update_report("DOC-12345", data, upsert=True)
 Plain `docker compose` does not find the project, and the compose files require `PROJECT_VERSION`
 (any value will do). Where a command below says `docker compose`, run
 `PROJECT_VERSION=dev docker compose -f docker-compose.base.yml -f docker-compose.dev.yml -p radis_dev`
-instead. If `.env` sets `STACK_NAME`, as in every worktree, put that name after `-p` instead,
-or you reach the main checkout's stack.
+instead (in production with `docker-compose.prod.yml` and `-p radis_prod`). If `.env` sets
+`STACK_NAME`, as in every worktree, put that name after `-p`, or you reach the main checkout's
+stack.
 
 ### Search Not Returning Expected Results
 
