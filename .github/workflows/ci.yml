@@ -42,6 +42,7 @@ jobs:
           target: development
           load: true
           tags: |
+            radis_dev-init:latest
             radis_dev-web:latest
             radis_dev-default_worker:latest
             radis_dev-llm_worker:latest

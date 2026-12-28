@@ -8,6 +8,11 @@ x-app: &default-app
     - "host.docker.internal:host-gateway"
   environment:
     DJANGO_SETTINGS_MODULE: radis.settings.development
+
+x-after-init: &after-init
+  depends_on:
+    init:
+      condition: service_completed_successfully
   develop:
     watch:
       - action: sync
@@ -23,62 +28,49 @@ x-app: &default-app
 services:
   init:
     <<: *default-app
-    profiles:
-      - never
-
-  # In development `web` runs the migrations the workers below wait for, so
-  # their WAIT_INIT_TIMEOUT must outlast the longest migration too. Dev has no
-  # restart policy, so a timeout leaves the worker containers exited.
-  web:
-    <<: *default-app
-    image: ${STACK_NAME:-radis_dev}-web:latest
-    ports:
-      - ${WEB_DEV_PORT:-8000}:8000
-      - ${REMOTE_DEBUGGING_PORT:-5678}:${REMOTE_DEBUGGING_PORT:-5678}
+    image: ${STACK_NAME:-radis_dev}-init:latest
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
         ./manage.py migrate &&
         ./manage.py create_superuser &&
         ./manage.py create_example_users &&
         ./manage.py create_example_groups &&
         ./manage.py populate_example_reports --lng ${EXAMPLE_REPORTS_LANGUAGE:-en} &&
-        ./manage.py retry_stalled_jobs &&
-        ./manage.py runserver 0.0.0.0:8000
+        ./manage.py retry_stalled_jobs
       "
+
+  web:
+    <<: [*default-app, *after-init]
+    image: ${STACK_NAME:-radis_dev}-web:latest
+    ports:
+      - ${WEB_DEV_PORT:-8000}:8000
+      - ${REMOTE_DEBUGGING_PORT:-5678}:${REMOTE_DEBUGGING_PORT:-5678}
+    command: ./manage.py runserver 0.0.0.0:8000
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health/"]
 
   default_worker:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     image: ${STACK_NAME:-radis_dev}-default_worker:latest
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
-        wait-for-it -s web.local:8000 -t ${WAIT_INIT_TIMEOUT:-3600} &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -l debug -q default --autoreload
       "
 
   llm_worker:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     image: ${STACK_NAME:-radis_dev}-llm_worker:latest
     command: >
       bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
-        wait-for-it -s web.local:8000 -t ${WAIT_INIT_TIMEOUT:-3600} &&
         ./manage.py sweep_stale_tasks &&
         ./manage.py bg_worker -l debug -q llm --autoreload
       "
 
   embeddings_worker:
-    <<: *default-app
+    <<: [*default-app, *after-init]
     image: ${STACK_NAME:-radis_dev}-embeddings_worker:latest
-    command: >
-      bash -c "
-        wait-for-it -s postgres.local:5432 -t ${WAIT_POSTGRES_TIMEOUT:-180} &&
-        ./manage.py bg_worker -l debug -q embeddings --autoreload --concurrency ${EMBEDDINGS_WORKER_CONCURRENCY:-2}
-      "
+    command: ./manage.py bg_worker -l debug -q embeddings --autoreload --concurrency ${EMBEDDINGS_WORKER_CONCURRENCY:-2}
 
   postgres:
     environment:

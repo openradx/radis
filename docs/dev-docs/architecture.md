@@ -42,13 +42,17 @@ RADIS uses [Procrastinate](https://procrastinate.readthedocs.io/en/stable/), a P
 
 ## Docker Container Architecture
 
-**Docker Swarm**: RADIS employs a sophisticated multi-container architecture, optimized for local deployment using Docker Swarm mode—a feature included with all Docker installations. This local-first approach ensures compliance with the strict data security requirements inherent in hospital and research environments where sensitive patient or research data is managed. By leveraging Docker Swarm, RADIS offers seamless scalability, allowing services to be easily adjusted to meet the specific computational demands of the deployment site.
+**Docker Compose**: RADIS employs a sophisticated multi-container architecture, optimized for local deployment on a single server using Docker Compose. This local-first approach ensures compliance with the strict data security requirements inherent in hospital and research environments where sensitive patient or research data is managed. Services can run with several replicas to meet the specific computational demands of the deployment site.
 
 ### Container Types
 
-Container names are prefixed with the stack name, e.g. `radis_dev-web-1` in development and `radis_prod_web.1.<id>` under Docker Swarm.
+Container names are prefixed with the stack name, e.g. `radis_dev-web-1` in development and `radis_prod-web-1` in production.
 
-**Web Container (`web`)**: Runs Django application serving web UI and REST API. Ports: 8000 (dev), 80/443 (prod with SSL). Handles authentication, serves static files, enqueues tasks, and manages database connections. In production, runs with 3 replicas for high availability.
+**Web Container (`web`)**: Runs Django application serving web UI and REST API. Port 8000, published on the host only in development. Handles authentication, serves static files, enqueues tasks, and manages database connections. In production, runs with 3 replicas for high availability.
+
+**Proxy Container (`proxy`)**: Production-only [Caddy](https://caddyserver.com/) server on ports 80/443 that terminates TLS and distributes the requests to the web replicas (see `caddy/Caddyfile`).
+
+**Init Container (`init`)**: One-shot service that waits until PostgreSQL is healthy and then runs the migrations and the other bootstrap commands, in development also the creation of example data. The web and worker containers start after it succeeded.
 
 **PostgreSQL Container (`postgres`)**: PostgreSQL database storing all data (users, reports, collections, subscriptions, tasks, logs, Procrastinate queue). Port 5432. Uses Docker volumes for persistence.
 

@@ -7,6 +7,7 @@ from adit_radis_shared.common.views import (
     BaseHomeView,
     BaseUpdatePreferencesView,
 )
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.mixins import (
@@ -32,7 +33,7 @@ from .models import AnalysisJob, AnalysisTask
 
 
 def health(request: HttpRequest) -> JsonResponse:
-    return JsonResponse({"status": "ok"})
+    return JsonResponse({"status": "ok", "version": settings.PROJECT_VERSION})
 
 
 @staff_member_required
