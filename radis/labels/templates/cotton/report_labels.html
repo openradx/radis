@@ -1,4 +1,4 @@
-{# props: report #}
+<c-vars :report="None" />
 <div class="report-labels">
     {% regroup report.surfacing_label_results by label.group.name as grouped %}
     {% for group in grouped %}
