@@ -1,3 +1,5 @@
+import csv
+import io
 import re
 from datetime import UTC, datetime, timedelta
 
@@ -771,6 +773,44 @@ def test_subscription_inbox_rows_contain_modalities_as_text(modalities, expected
     header, row = iter_subscribed_item_rows(subscription, SubscribedItem.objects.all())
 
     assert row[header.index("modalities")] == expected
+
+
+@pytest.mark.django_db
+def test_subscription_inbox_download_has_no_formula_for_other_separators(client: Client):
+    subscription = create_test_subscription()
+    field = OutputFieldFactory.create(subscription=subscription, job=None, name="size;=1+1")
+    report = ReportFactory.create(
+        language=subscription.language,
+        patient_id="1;=1+1",
+        study_description='CT Thorax; "=1+1"',
+        modalities=["CT;=1+1"],
+    )
+    item = SubscribedItemFactory.create(
+        subscription=subscription,
+        report=report,
+        extraction_results={str(field.pk): "5 mm\r\n=1+1"},
+    )
+    client.force_login(subscription.owner)
+
+    response = client.get(reverse("subscription_inbox_download", args=[subscription.pk]))
+
+    body = response.getvalue().decode("utf-8-sig")  # type: ignore[attr-defined]
+    for delimiter in (",", ";", "\t"):
+        rows = csv.reader(io.StringIO(body, newline=""), delimiter=delimiter)
+        cells = [cell for row in rows for cell in row]
+        assert not [cell for cell in cells if cell.lstrip(' "').startswith(("=", "+", "-", "@"))]
+
+    header, row = csv.reader(io.StringIO(body, newline=""))
+    assert header[-1] == "size;'=1+1"
+    assert row == [
+        str(item.pk),
+        str(report.pk),
+        "1;'=1+1",
+        report.study_datetime.strftime("%Y-%m-%d"),
+        'CT Thorax;\' "=1+1"',
+        "CT;'=1+1",
+        "5 mm\r\n'=1+1",
+    ]
 
 
 @pytest.mark.django_db
