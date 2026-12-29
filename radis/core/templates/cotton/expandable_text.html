@@ -1,0 +1,18 @@
+{# The first lines of a text and a button that shows all of it. #}
+{# Elements in the slot are shown at the right, next to the button. #}
+<c-vars text="" show-label="Show full text" hide-label="Collapse text" />
+<div class="d-flex flex-column gap-1" x-data="{full: false}">
+    <div class="clamp-3" :class="{'clamp-3': !full, 'pre-line': full}">{{ text }}</div>
+    <div class="d-flex justify-content-between gap-2">
+        <button type="button"
+                class="btn btn-sm btn-link p-0 border-0"
+                @click.prevent="full=true"
+                x-show="!full">[{{ show_label }}]</button>
+        <button type="button"
+                class="btn btn-sm btn-link p-0 border-0"
+                @click.prevent="full=false"
+                x-cloak
+                x-show="full">[{{ hide_label }}]</button>
+        {{ slot }}
+    </div>
+</div>

@@ -18,16 +18,12 @@
                 {% bootstrap_icon "download" %}
                 Export
             </a>
-            <form action="{% url 'collection_delete' collection.id %}" method="post">
-                {% csrf_token %}
-                <button type="submit"
-                        class="btn btn-danger"
-                        data-confirm="Really delete collection '{{ collection.name }}'?"
-                        onclick="return confirm(this.dataset.confirm)">
-                    {% bootstrap_icon "trash" %}
-                    Delete
-                </button>
-            </form>
+            <c-action-button url="{% url 'collection_delete' collection.id %}"
+                             confirm="Really delete collection '{{ collection.name }}'?"
+                             variant="danger"
+                             icon="trash">
+                Delete
+            </c-action-button>
         </c-slot>
     </c-page-heading>
 {% endblock heading %}

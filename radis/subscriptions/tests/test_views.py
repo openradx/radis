@@ -310,7 +310,7 @@ def test_subscription_detail_view_keeps_name_out_of_script(client: Client):
 
     content = response.content.decode()
     assert f"data-confirm=\"Really delete subscription '{escape(subscription.name)}'?\"" in content
-    assert re.findall(r'onclick="([^"]*)"', content) == ["return confirm(this.dataset.confirm)"]
+    assert re.findall(r'onsubmit="([^"]*)"', content) == ["return confirm(this.dataset.confirm)"]
 
 
 @pytest.mark.django_db
