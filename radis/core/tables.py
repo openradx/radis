@@ -22,7 +22,7 @@ class RecordIdColumn(tables.TemplateColumn):
 
 class AnalysisJobTable(tables.Table):
     id = RecordIdColumn(verbose_name="Job ID")
-    created = tables.Column(verbose_name="Created At")
+    created_at = tables.Column(verbose_name="Created At")
 
     class Meta:
         model: type[AnalysisJob]

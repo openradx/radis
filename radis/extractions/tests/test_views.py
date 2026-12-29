@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from django.contrib.auth.models import Permission
@@ -53,6 +55,26 @@ def test_extraction_job_list_view(client: Client):
     client.force_login(user)
     response = client.get("/extractions/jobs/")
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("sort", ["created_at", "-created_at"])
+def test_extraction_job_list_view_sorts_by_creation_date(client: Client, sort: str):
+    user = UserFactory.create(is_active=True)
+    jobs = [create_test_extraction_job(owner=user) for _ in range(2)]
+    # The opposite order of the IDs, by which the table is sorted by default
+    now = timezone.now()
+    for age, job in enumerate(jobs):
+        ExtractionJob.objects.filter(pk=job.pk).update(created_at=now - timedelta(days=age))
+    client.force_login(user)
+
+    response = client.get("/extractions/jobs/", {"sort": sort})
+
+    table = response.context["table"]
+    assert [column.header for column in table.columns].count("Created At") == 1
+    assert "created" not in table.columns.names()
+    expected = jobs[::-1] if sort == "created_at" else jobs
+    assert [row.record.pk for row in table.rows] == [job.pk for job in expected]
 
 
 @pytest.mark.django_db
