@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import csv
 import logging
+import re
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
 
 from django.http import StreamingHttpResponse
 
 logger = logging.getLogger(__name__)
+
+# A semicolon, a tab or a line break inside the text, followed by a formula marker. Whitespace
+# and quotes in between don't matter, as importers may drop them.
+_FORMULA_AFTER_SEPARATOR = re.compile(r'([;\t\r\n])(?=(?:[^\S\t\r\n]|")*[=+\-@])')
 
 
 class _Echo:
@@ -29,13 +34,16 @@ def escape_formula(text: str) -> str:
     on the first non-whitespace character because some importers trim leading
     whitespace before evaluating a cell, so ``" =..."`` would otherwise slip
     through.
+
+    A program that doesn't use the comma as separator (e.g. Excel with German
+    regional settings uses the semicolon) ignores the quoting of our cells. It
+    also starts a new cell after a semicolon, a tab or a line break inside the
+    text, so ``=``/``+``/``-``/``@`` are escaped there, too.
     """
-    if not text:
-        return text
-    stripped = text.lstrip()
-    if text[0] in ("\t", "\r") or (stripped and stripped[0] in ("=", "+", "-", "@")):
-        return "'" + text
-    return text
+    escaped = _FORMULA_AFTER_SEPARATOR.sub(r"\1'", text)
+    if text.startswith(("\t", "\r")) or text.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + escaped
+    return escaped
 
 
 def format_cell(value: Any) -> str:
