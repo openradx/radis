@@ -64,7 +64,7 @@ def iter_subscribed_item_rows(
             escape_formula(item.report.patient_id or ""),
             study_date,
             escape_formula(item.report.study_description or ""),
-            modality_codes,
+            escape_formula(modality_codes),
         ]
 
         extraction_results: dict[str, Any] = item.extraction_results or {}

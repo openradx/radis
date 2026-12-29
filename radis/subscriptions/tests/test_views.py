@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -5,6 +6,7 @@ from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 
 from radis.extractions.factories import OutputFieldFactory
 from radis.reports.factories import LanguageFactory, ReportFactory
@@ -15,6 +17,7 @@ from radis.subscriptions.factories import (
     SubscriptionFactory,
 )
 from radis.subscriptions.models import SubscribedItem, Subscription
+from radis.subscriptions.utils.csv_export import iter_subscribed_item_rows
 
 
 def create_test_subscription(owner=None, group=None, name=None):
@@ -293,6 +296,19 @@ def test_subscription_detail_view(client: Client):
     client.force_login(user)
     response = client.get(f"/subscriptions/{subscription.pk}/")
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+def test_subscription_detail_view_keeps_name_out_of_script(client: Client):
+    user = UserFactory.create(is_active=True)
+    subscription = create_test_subscription(owner=user, name='${1+1} `x` "y" <b>')
+    client.force_login(user)
+
+    response = client.get(f"/subscriptions/{subscription.pk}/")
+
+    content = response.content.decode()
+    assert f"data-confirm=\"Really delete subscription '{escape(subscription.name)}'?\"" in content
+    assert re.findall(r'onclick="([^"]*)"', content) == ["return confirm(this.dataset.confirm)"]
 
 
 @pytest.mark.django_db
@@ -741,6 +757,20 @@ def test_subscription_inbox_download_view(client: Client):
     assert lines[0].startswith("subscribed_item_id,report_id,patient_id,study_date")
     assert lines[0].strip().endswith("finding")
     assert "pneumothorax" in lines[1]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "modalities, expected", [(["PT", "CT"], "CT,PT"), (["=1+1", "CT"], "'=1+1,CT"), ([], "")]
+)
+def test_subscription_inbox_rows_contain_modalities_as_text(modalities, expected):
+    subscription = create_test_subscription()
+    report = ReportFactory.create(language=subscription.language, modalities=modalities)
+    SubscribedItemFactory.create(subscription=subscription, report=report)
+
+    header, row = iter_subscribed_item_rows(subscription, SubscribedItem.objects.all())
+
+    assert row[header.index("modalities")] == expected
 
 
 @pytest.mark.django_db

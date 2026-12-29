@@ -108,6 +108,9 @@ Key variables in `.env` (see `example.env`):
 - `LLM_CHATS_MODEL`, `LLM_QUERY_GENERATION_MODEL`, `LLM_EXTRACTIONS_MODEL`, `LLM_SUBSCRIPTIONS_MODEL`, `LLM_LABELING_MODEL`: Per-feature overrides, same form. Blank means use `LLM_DEFAULT_MODEL`
 
 - `SITE_NAME`, `SITE_DOMAIN`: Site framework settings
+- `PACS_LINK_EXTRA_SCHEMES`: Comma-separated URL schemes allowed for a report's `pacs_link`
+  besides `http` and `https` (default none), for viewers opened by a custom scheme. A link
+  with another scheme is stored but its button is disabled
 - `SUPERUSER_USERNAME`, `SUPERUSER_EMAIL`, `SUPERUSER_PASSWORD`, `SUPERUSER_AUTH_TOKEN`: Superuser created by `create_superuser`
 
 Embeddings and search tuning (`radis.pgsearch`):

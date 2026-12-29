@@ -1,7 +1,10 @@
+import re
+
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from django.test import Client
 from django.utils import timezone
+from django.utils.html import escape
 
 from radis.collections.factories import CollectionFactory
 from radis.reports.factories import LanguageFactory, ReportFactory
@@ -78,6 +81,19 @@ def test_collection_detail_view(client: Client):
 
     response = client.get(f"/collections/{collection.pk}/")
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+def test_collection_detail_view_keeps_name_out_of_script(client: Client):
+    user = UserFactory.create(is_active=True)
+    collection = CollectionFactory.create(owner=user, name='${1+1} `x` "y" <b>')
+    client.force_login(user)
+
+    response = client.get(f"/collections/{collection.pk}/")
+
+    content = response.content.decode()
+    assert f"data-confirm=\"Really delete collection '{escape(collection.name)}'?\"" in content
+    assert re.findall(r'onclick="([^"]*)"', content) == ["return confirm(this.dataset.confirm)"]
 
 
 @pytest.mark.django_db

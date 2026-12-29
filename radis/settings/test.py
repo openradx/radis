@@ -31,6 +31,9 @@ SEARCH_SEMANTIC_ITERATIVE_SCAN = True
 EMBEDDINGS_QUERY_CACHE_TIMEOUT_SECONDS = 900
 EMBEDDINGS_QUERY_REQUEST_TIMEOUT_SECONDS = 10.0
 
+# Likewise for the schemes a developer allows for their own PACS viewer.
+PACS_LINK_SCHEMES = {"http", "https"}
+
 # No real backups as a side effect of tests that run the worker (the periodic
 # backup_db task would fire when a test run crosses its cron time).
 BACKUP_ENABLED = False
