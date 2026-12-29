@@ -4,6 +4,7 @@ from typing import Any, Protocol, cast, runtime_checkable
 
 from adit_radis_shared.common.mixins import PageSizeSelectMixin
 from adit_radis_shared.common.types import AuthenticatedHttpRequest
+from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied, SuspiciousOperation
@@ -11,13 +12,14 @@ from django.db import IntegrityError
 from django.db.models import Count, Q, QuerySet
 from django.forms import ModelForm, modelform_factory
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.views.generic import CreateView, DeleteView, ListView, UpdateView, View
 from django.views.generic.detail import SingleObjectMixin
 from django_htmx.http import HttpResponseClientRefresh, trigger_client_event
 from django_tables2 import SingleTableView
 
+from radis.core.utils.excel_export import TooManyRowsError, create_excel_response
 from radis.reports.models import Report
 
 from .filters import CollectionFilter
@@ -132,15 +134,13 @@ class CollectionExportView(LoginRequiredMixin, SingleObjectMixin, View):
         collection = cast(Collection, self.get_object())
         self.object = collection
 
-        file = export_collection(collection)
+        try:
+            export = export_collection(collection)
+        except TooManyRowsError as err:
+            messages.error(request, f"The collection can't be exported. {err}")
+            return redirect("collection_detail", pk=collection.pk)
 
-        response = HttpResponse(
-            content=file.getvalue(),
-            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-        filename = f"collection_{collection.pk}.xlsx"
-        response["Content-Disposition"] = f"attachment;filename={filename}"
-        return response
+        return create_excel_response(export, f"collection_{collection.pk}.xlsx")
 
 
 class CollectionDetailView(

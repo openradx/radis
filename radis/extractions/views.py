@@ -11,6 +11,7 @@ from adit_radis_shared.common.mixins import (
 from adit_radis_shared.common.types import AuthenticatedHttpRequest
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
 from django.contrib.auth.mixins import (
     LoginRequiredMixin,
@@ -21,7 +22,7 @@ from django.core.exceptions import SuspiciousOperation
 from django.db import transaction
 from django.db.models import QuerySet
 from django.forms import BaseInlineFormSet
-from django.http import HttpResponse, QueryDict, StreamingHttpResponse
+from django.http import HttpResponse, QueryDict
 from django.shortcuts import redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils.text import slugify
@@ -30,7 +31,7 @@ from django.views.generic import DetailView, View
 from django_tables2 import SingleTableMixin, tables
 from formtools.wizard.views import SessionWizardView
 
-from radis.core.utils.csv_export import stream_csv_response
+from radis.core.utils.excel_export import TooManyRowsError, create_excel_response
 from radis.core.utils.llm_client import LLMResponseError
 from radis.core.utils.rate_limit import RateLimited
 from radis.core.views import (
@@ -63,7 +64,7 @@ from .tables import (
     ExtractionResultsTable,
     ExtractionTaskTable,
 )
-from .utils.csv_export import iter_extraction_result_rows
+from .utils.exporters import export_extraction_results
 
 EXTRACTIONS_SEARCH_PROVIDER = "extractions_search_provider"
 
@@ -176,8 +177,6 @@ class ExtractionJobWizardView(
 
             # If output fields data is missing or invalid, restart wizard
             if not output_fields_data or not isinstance(output_fields_data, list):
-                from django.contrib import messages
-
                 self.storage.reset()
                 self.storage.current_step = self.steps.first
                 messages.error(
@@ -188,8 +187,6 @@ class ExtractionJobWizardView(
 
             # If search data is missing, go back to search step
             if not search_data or not isinstance(search_data, dict):
-                from django.contrib import messages
-
                 self.storage.current_step = ExtractionJobWizardView.SEARCH_STEP
                 messages.error(
                     self.request,
@@ -717,7 +714,7 @@ class ExtractionResultListView(
 
 
 class ExtractionResultDownloadView(ExtractionsLockedMixin, LoginRequiredMixin, DetailView):
-    """Stream extraction results as a CSV download."""
+    """Download the extraction results as Excel file."""
 
     model = ExtractionJob
     request: AuthenticatedHttpRequest
@@ -730,16 +727,16 @@ class ExtractionResultDownloadView(ExtractionsLockedMixin, LoginRequiredMixin, D
             return model.objects.all()
         return model.objects.filter(owner=self.request.user)
 
-    def get(self, _request: AuthenticatedHttpRequest, *_args, **_kwargs) -> StreamingHttpResponse:
-        """Stream the CSV file response."""
+    def get(self, _request: AuthenticatedHttpRequest, *_args, **_kwargs) -> HttpResponse:
         job = cast(ExtractionJob, self.get_object())
-        return stream_csv_response(
-            iter_extraction_result_rows(job),
-            self._build_filename(job),
-            f"extraction job {job.pk}",
-        )
+        try:
+            export = export_extraction_results(job)
+        except TooManyRowsError as err:
+            messages.error(self.request, f"The results can't be downloaded. {err}")
+            return redirect(job)
+        return create_excel_response(export, self._build_filename(job))
 
     def _build_filename(self, job: ExtractionJob) -> str:
-        """Generate a descriptive CSV filename for the extraction job."""
+        """Generate a descriptive filename for the extraction job."""
         slug = slugify(job.title) or "results"
-        return f"extraction_job_{job.pk}_{slug}.csv"
+        return f"extraction_job_{job.pk}_{slug}.xlsx"

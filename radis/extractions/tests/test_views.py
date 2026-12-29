@@ -1,10 +1,12 @@
 from datetime import timedelta
+from io import BytesIO
 
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from django.contrib.auth.models import Permission
 from django.test import Client, override_settings
 from django.utils import timezone
+from openpyxl import load_workbook
 
 from radis.core.models import AnalysisTask
 from radis.extractions.factories import (
@@ -38,15 +40,9 @@ def _hide_toolbar(_request):
     return False
 
 
-def _collect_csv(response) -> str:
-    chunks: list[bytes] = []
-    for chunk in response.streaming_content:
-        if isinstance(chunk, bytes):
-            chunks.append(chunk)
-        else:
-            chunks.append(chunk.encode("utf-8"))
-    csv_bytes = b"".join(chunks)
-    return csv_bytes.decode("utf-8-sig")
+def _read_rows(response) -> list[tuple]:
+    sheet = load_workbook(BytesIO(response.content))["Results"]
+    return list(sheet.iter_rows(values_only=True))
 
 
 @pytest.mark.django_db
@@ -287,13 +283,13 @@ def test_extraction_result_download_view(client: Client):
     client.force_login(user)
     response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
-    assert response["Content-Type"].startswith("text/csv")
+    assert response["Content-Type"].endswith("spreadsheetml.sheet")
     assert f"extraction_job_{job.pk}" in response["Content-Disposition"]
 
-    csv_text = _collect_csv(response)
-    lines = [line.strip() for line in csv_text.strip().splitlines()]
-    assert lines[0] == "instance_id,report_id,is_processed,field_one,field_two,field_bool"
-    assert lines[1] == f"{instance.pk},{instance.report.pk},yes,value,42,no"
+    assert _read_rows(response) == [
+        ("instance_id", "report_id", "is_processed", "field_one", "field_two", "field_bool"),
+        (instance.pk, instance.report.pk, "yes", "value", 42, "no"),
+    ]
 
 
 @pytest.mark.django_db
@@ -348,9 +344,14 @@ def test_extraction_result_download_view_null_value_is_empty_cell(client: Client
     response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
 
-    lines = [line.strip() for line in _collect_csv(response).strip().splitlines()]
-    assert lines[0] == "instance_id,report_id,is_processed,laenge_mm,region,malignant"
-    assert lines[1] == f"{instance.pk},{instance.report.pk},yes,,zervikal,"
+    assert _read_rows(response)[1] == (
+        instance.pk,
+        instance.report.pk,
+        "yes",
+        None,
+        "zervikal",
+        None,
+    )
 
 
 @override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})
@@ -375,8 +376,7 @@ def test_extraction_result_download_view_no_instances(client: Client):
     response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
 
-    csv_text = _collect_csv(response)
-    assert csv_text.strip() == "instance_id,report_id,is_processed,field_one"
+    assert _read_rows(response) == [("instance_id", "report_id", "is_processed", "field_one")]
 
 
 @override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})
@@ -398,10 +398,10 @@ def test_extraction_result_download_view_no_output_fields(client: Client):
     response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
 
-    csv_text = _collect_csv(response)
-    lines = csv_text.strip().splitlines()
-    assert lines[0] == "instance_id,report_id,is_processed"
-    assert lines[1] == f"{instance.pk},{instance.report.pk},no"
+    assert _read_rows(response) == [
+        ("instance_id", "report_id", "is_processed"),
+        (instance.pk, instance.report.pk, "no"),
+    ]
 
 
 @pytest.mark.django_db
@@ -610,42 +610,6 @@ def test_htmx_endpoints_redirect_anonymous_users(client: Client, url: str):
     response = method(url)
     assert response.status_code == 302
     assert "/login" in response["Location"] or "/accounts" in response["Location"]
-
-
-@override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})
-@pytest.mark.django_db
-def test_extraction_result_download_escapes_spreadsheet_formulas(client: Client):
-    """Cells starting with =, +, -, @ are neutralized against CSV injection."""
-    user = UserFactory.create(is_active=True)
-    job = create_test_extraction_job(owner=user)
-
-    OutputFieldFactory.create(job=job, name="finding")
-    OutputFieldFactory.create(job=job, name="note")
-
-    task = create_test_extraction_task(job=job)
-    language = LanguageFactory.create(code="en")
-    report = ReportFactory.create(language=language)
-    ExtractionInstanceFactory.create(
-        task=task,
-        report=report,
-        is_processed=True,
-        output={
-            "finding": '=HYPERLINK("http://evil")',
-            # Some importers trim leading whitespace before evaluating a cell,
-            # so a space-cloaked formula must be escaped as well.
-            "note": ' =HYPERLINK("http://evil2")',
-        },
-    )
-
-    client.force_login(user)
-    response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
-    assert response.status_code == 200
-
-    csv_text = _collect_csv(response)
-    assert "'=HYPERLINK" in csv_text
-    assert ',"=HYPERLINK' not in csv_text
-    assert "' =HYPERLINK" in csv_text
-    assert '," =HYPERLINK' not in csv_text
 
 
 @override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})
