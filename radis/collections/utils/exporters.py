@@ -47,4 +47,12 @@ def export_collection(collection: Collection) -> BytesIO:
         df = pd.DataFrame(rows, columns=header)
         df.to_excel(writer, index=False)
 
+        # Report fields are text, but openpyxl infers a formula or error cell from
+        # values like "=..." or "#N/A". A string cell shows them unchanged, and the
+        # quote prefix keeps them text when a user edits the cell in Excel.
+        for cells in writer.book.active.iter_rows(min_row=2):
+            for cell in cells:
+                cell.data_type = "s"
+                cell.quotePrefix = True
+
     return file

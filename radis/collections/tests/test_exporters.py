@@ -131,3 +131,22 @@ def test_export_collection_skips_withdrawn_reports():
 
     patient_ids = [row[1] for row in ws.iter_rows(min_row=2, values_only=True)]
     assert patient_ids == ["live-patient"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("text", ["=1+1", "#N/A", "- item", "+1", "@name", "00123", ""])
+def test_export_writes_report_fields_as_unchanged_text(text):
+    report = ReportFactory.create(
+        language=LanguageFactory.create(code="en"), study_description=text, body=text
+    )
+    collection = CollectionFactory.create(owner=UserFactory.create())
+    collection.reports.add(report)
+
+    ws = _load_sheet(collection)
+
+    for column in ("Study Description", "Content"):
+        cell = ws.cell(row=2, column=EXPECTED_HEADER.index(column) + 1)
+        assert (cell.value or "") == text
+        if text:
+            assert cell.data_type == "s"
+            assert cell.quotePrefix

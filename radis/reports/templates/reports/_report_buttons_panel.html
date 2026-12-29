@@ -1,5 +1,5 @@
 {% load bootstrap_icon from common_extras %}
-{% load can_view_report from reports_extras %}
+{% load allowed_pacs_link can_view_report from reports_extras %}
 <div class="mt-2 d-flex justify-content-between">
     <div class="d-flex gap-2">
         {% if not hide_view_button %}
@@ -17,12 +17,14 @@
         {% endfor %}
     </div>
     <div class="d-flex gap-1">
-        <a href="{{ report.pacs_link }}"
-           target="_blank"
-           rel="noopener noreferrer"
-           class="btn btn-secondary btn-sm">
-            {{ report.pacs_name }}
-            {% bootstrap_icon "link-45deg" %}
-        </a>
+        {% with pacs_link=report.pacs_link|allowed_pacs_link %}
+            <a {% if pacs_link %}href="{{ pacs_link }}"{% else %}aria-disabled="true"{% endif %}
+               target="_blank"
+               rel="noopener noreferrer"
+               class="btn btn-secondary btn-sm {% if not pacs_link %}disabled{% endif %}">
+                {{ report.pacs_name }}
+                {% bootstrap_icon "link-45deg" %}
+            </a>
+        {% endwith %}
     </div>
 </div>

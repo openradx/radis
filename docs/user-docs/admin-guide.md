@@ -29,7 +29,7 @@ All settings are read from `.env`; the comments in `example.env` describe every 
 - Email: `DJANGO_EMAIL_URL`, `DJANGO_SERVER_EMAIL`, `DJANGO_ADMIN_EMAIL`, `DJANGO_ADMIN_FULL_NAME`, `SUPPORT_EMAIL`
 - Folders: `BACKUP_DIR` (see [Backups](../backups.md))
 
-Optional tuning: `RADIS_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host), `BACKUP_CRON` and `BACKUP_ENABLED`, `TIME_ZONE`, the `EMBEDDINGS_*` and `SEARCH_*` groups (see [Embeddings and search](#embeddings-and-search)), the `LABELING_*` group (see [Auto-Labeling](#auto-labeling)), `ANALYSIS_STALLED_WORKER_GRACE_SECONDS` and `ANALYSIS_SWEEP_CRON` (see [Background Workers](#background-workers-and-crash-recovery)), `OTEL_EXPORTER_OTLP_ENDPOINT`, and `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` behind a proxy.
+Optional tuning: `RADIS_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host), `BACKUP_CRON` and `BACKUP_ENABLED`, `TIME_ZONE`, `PACS_LINK_EXTRA_SCHEMES` (see [PACS Links](#pacs-links)), the `EMBEDDINGS_*` and `SEARCH_*` groups (see [Embeddings and search](#embeddings-and-search)), the `LABELING_*` group (see [Auto-Labeling](#auto-labeling)), `ANALYSIS_STALLED_WORKER_GRACE_SECONDS` and `ANALYSIS_SWEEP_CRON` (see [Background Workers](#background-workers-and-crash-recovery)), `OTEL_EXPORTER_OTLP_ENDPOINT`, and `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` behind a proxy.
 
 !!! warning "No quotes or variables in .env"
     Values must not be wrapped in quotes; they are passed to the containers as part of the value, and `compose-up` refuses to run when it finds any. Variables like `${HOME}` are not replaced, so write out the paths. Comments must be on their own line: in `POSTGRES_PASSWORD=secret # comment` the comment becomes part of the password for some of the containers, and the database rejects it.
@@ -75,6 +75,7 @@ Follow these steps to safely update your RADIS installation:
 
 Depending on what changed, one of these follow-up steps may be needed after the stack is up:
 
+- If the PACS buttons of reports are disabled and their links use a custom URL scheme, allow it (see [PACS Links](#pacs-links))
 - If you enabled or changed the embedding model, backfill the vectors of existing reports (see [Embeddings and search](#embeddings-and-search))
 - If you added or changed labels, run a labeling backfill (see [Auto-Labeling](#auto-labeling))
 
@@ -337,6 +338,16 @@ Each user has an **active group** that determines which reports they can current
 Administrators can import reports programmatically via the RADIS API or using the RADIS Client library. The reports API only accepts tokens of staff users. See the **RADIS Client** section below for details.
 
 Every import or update of a report re-indexes it for search, queues it for embedding (if configured), and marks its labels for re-labeling on the next scan (see below). This also applies to updates that do not change the report text, so avoid re-pushing an unchanged corpus if you want to keep LLM load down.
+
+### PACS Links
+
+The `pacs_link` of a report is the target of its PACS button. It must be a complete URL starting with `http://` or `https://`. If your PACS viewer is opened by a custom URL scheme, e.g. `mypacs://study/1.2.3`, add the scheme to `.env` and run `compose-up` again:
+
+```
+PACS_LINK_EXTRA_SCHEMES=mypacs
+```
+
+Separate several schemes with commas. A report whose link is empty or has another scheme is imported all the same, but its PACS button is disabled. No re-import is needed after changing the setting.
 
 ### Withdrawing Reports
 

@@ -723,6 +723,14 @@ $fields
 
 Generate the search query:"""
 
+# The URL schemes a report's PACS link may have to be offered as a link. Custom schemes
+# that open a locally installed PACS viewer are added with PACS_LINK_EXTRA_SCHEMES.
+PACS_LINK_SCHEMES = {"http", "https"} | {
+    scheme.strip().split(":")[0].lower()
+    for scheme in env.list("PACS_LINK_EXTRA_SCHEMES", default=[])
+    if scheme.strip()
+}
+
 # The maximum number of reports one extraction job may cover. The wizard refuses a
 # search matching more, and preparing the job checks again.
 EXTRACTION_MAXIMUM_REPORTS_COUNT = _optional_env("EXTRACTION_MAXIMUM_REPORTS_COUNT", int, 25000)

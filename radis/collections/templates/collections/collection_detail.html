@@ -22,7 +22,8 @@
                 {% csrf_token %}
                 <button type="submit"
                         class="btn btn-danger"
-                        onclick="return confirm(`Really delete collection '{{ collection.name }}'?`)">
+                        data-confirm="Really delete collection '{{ collection.name }}'?"
+                        onclick="return confirm(this.dataset.confirm)">
                     {% bootstrap_icon "trash" %}
                     Delete
                 </button>
