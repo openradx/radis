@@ -12,6 +12,7 @@ from radis.extractions.models import OutputField, OutputType
 from radis.extractions.site import ExtractionRetrievalProvider
 from radis.reports.factories import LanguageFactory, ReportFactory
 from radis.search.site import Search
+from radis.search.utils.query_parser import MAX_NESTING_DEPTH
 
 
 @pytest.mark.django_db
@@ -386,3 +387,19 @@ def test_search_form_rejects_search_matching_no_reports(monkeypatch, settings):
     (error,) = form.non_field_errors()
     assert "matches no reports" in error
     assert "broaden" in error
+
+
+@pytest.mark.django_db
+def test_search_form_rejects_a_query_nested_too_deeply(monkeypatch):
+    LanguageFactory.create(code="en")
+    seen: list[Search] = []
+    monkeypatch.setattr(forms_module, "extraction_retrieval_provider", _provider_matching(3, seen))
+    depth = MAX_NESTING_DEPTH + 1
+    data = _search_step_data() | {"query": "(" * depth + "pneumonia" + ")" * depth}
+
+    form = SearchForm(data=data, user=_user_with_active_group())
+
+    assert not form.is_valid()
+    (error,) = form.errors["query"]
+    assert f"nested {depth} levels deep" in error
+    assert seen == []

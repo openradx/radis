@@ -9,7 +9,7 @@ from django.shortcuts import render
 from django.views import View
 
 from radis.search.forms import SearchForm, semantic_wait_notice
-from radis.search.utils.query_parser import QueryParser
+from radis.search.utils.query_parser import QueryParser, QueryTooDeepError
 
 from .site import (
     FullTextSearch,
@@ -73,7 +73,11 @@ class SearchView(LoginRequiredMixin, UserPassesTestMixin, View):
                 limit=page_size,
             )
         else:
-            query_node, fixes = QueryParser().parse(form.cleaned_data["query"])
+            try:
+                query_node, fixes = QueryParser().parse(form.cleaned_data["query"])
+            except QueryTooDeepError as err:
+                form.add_error("query", str(err))
+                return render(request, "search/search.html", context)
             if query_node is None:
                 return render(request, "search/search.html", context)
             if len(fixes) > 0:
