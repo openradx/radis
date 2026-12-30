@@ -24,6 +24,7 @@ def export_subscribed_items(
         [
             "subscribed_item_id",
             "report_id",
+            "document_id",
             "patient_id",
             "study_date",
             "study_description",
@@ -46,6 +47,7 @@ def _iter_rows(
         yield [
             item.pk,
             report.pk,
+            report.document_id,
             report.patient_id,
             timezone.localdate(report.study_datetime),
             report.study_description,

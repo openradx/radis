@@ -774,6 +774,7 @@ def test_subscription_inbox_download_keeps_text_numbers_and_dates(client: Client
     codes = OutputFieldFactory.create(subscription=subscription, job=None, name="codes")
     report = ReportFactory.create(
         language=subscription.language,
+        document_id="0098765",
         patient_id="0012345",
         study_description="=1+1",
         study_datetime=datetime(2024, 6, 30, 22, 30, tzinfo=UTC),
@@ -791,6 +792,7 @@ def test_subscription_inbox_download_keeps_text_numbers_and_dates(client: Client
     assert {name: (cell.data_type, cell.value) for name, cell in row.items()} == {
         "subscribed_item_id": ("n", item.pk),
         "report_id": ("n", report.pk),
+        "document_id": ("s", "0098765"),
         "patient_id": ("s", "0012345"),
         "study_date": ("d", datetime(2024, 7, 1)),
         "study_description": ("s", "=1+1"),

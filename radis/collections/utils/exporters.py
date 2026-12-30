@@ -13,6 +13,7 @@ def export_collection(collection: Collection) -> ExcelExport:
     export.add_sheet(
         "Reports",
         [
+            "Document ID",
             "PACS",
             "Patient ID",
             "Patient Birth Date",
@@ -33,6 +34,7 @@ def _iter_rows(collection: Collection) -> Iterator[list[Any]]:
 
     for report in reports.iterator(chunk_size=1000):
         yield [
+            report.document_id,
             report.pacs_name,
             report.patient_id,
             report.patient_birth_date,
