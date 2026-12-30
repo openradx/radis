@@ -256,7 +256,7 @@ def test_date_range_boundary_matches_legacy():
     """The half-open range must include local midnight and 23:30 local on the
     selected day, and exclude local midnight of the following day.
 
-    This is the exact hazard the brief calls out: an off-by-one
+    The hazard this guards against: an off-by-one
     (``__lte=_local_day_start(till)`` instead of
     ``__lt=_local_day_start(till + 1 day)``) would silently drop the 23:30
     report here, and an inclusive-instead-of-exclusive upper bound would wrongly
