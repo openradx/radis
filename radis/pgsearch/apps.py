@@ -63,7 +63,11 @@ def check_embedding_dim_matches_migration(app_configs, **kwargs):
                 f"dimension error. Either set "
                 f"EMBEDDINGS_DIM={migration_dim}, or run `makemigrations "
                 f"pgsearch` to capture the new dim, drop and recreate the "
-                f"embedding column, and run `embed_pending` to re-embed all reports.",
+                f"embedding column together with its indexes "
+                f"pgsearch_embedding_hnsw and pgsearch_pending_embedding_idx "
+                f"(dropping the column drops them; they are defined in "
+                f"ReportSearchIndex.Meta), and run `embed_pending` to re-embed "
+                f"all reports.",
                 id="pgsearch.E001",
                 hint=(
                     "Update EMBEDDINGS_DIM in your .env to match the existing "
