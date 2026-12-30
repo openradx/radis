@@ -20,6 +20,7 @@ from radis.reports.factories import LanguageFactory, ReportFactory
 from radis.reports.models import Report
 
 EXPECTED_HEADER = [
+    "Document ID",
     "PACS",
     "Patient ID",
     "Patient Birth Date",
@@ -50,6 +51,7 @@ def test_export_report_cell_values():
     language = LanguageFactory.create(code="en")
     report = ReportFactory.create(
         language=language,
+        document_id="0012345",
         pacs_name="Test PACS",
         patient_id="PAT-12345",
         patient_birth_date=date(1980, 1, 15),
@@ -71,6 +73,7 @@ def test_export_report_cell_values():
     row = rows[0]
     by_col = dict(zip(EXPECTED_HEADER, row))
 
+    assert by_col["Document ID"] == "0012345"
     assert by_col["PACS"] == "Test PACS"
     assert by_col["Patient ID"] == "PAT-12345"
     assert by_col["Patient Birth Date"] == datetime(1980, 1, 15)
@@ -124,7 +127,8 @@ def test_export_collection_skips_withdrawn_reports():
 
     ws = _load_sheet(collection)
 
-    patient_ids = [row[1] for row in ws.iter_rows(min_row=2, values_only=True)]
+    pid_col = EXPECTED_HEADER.index("Patient ID")
+    patient_ids = [row[pid_col] for row in ws.iter_rows(min_row=2, values_only=True)]
     assert patient_ids == ["live-patient"]
 
 
@@ -159,5 +163,5 @@ def test_export_notes_what_a_cell_cannot_hold():
 
     workbook = load_workbook(BytesIO(export_collection(collection).save()))
 
-    assert str(workbook["Reports"]["I2"].value).endswith("it has 40,000 characters.]")
-    assert [cell.value for cell in workbook["Notes"]["B"]] == ["Cell", "E2", "I2"]
+    assert str(workbook["Reports"]["J2"].value).endswith("it has 40,000 characters.]")
+    assert [cell.value for cell in workbook["Notes"]["B"]] == ["Cell", "F2", "J2"]

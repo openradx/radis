@@ -157,7 +157,7 @@ Extraction jobs let you pull structured data out of many reports at once. Creati
 Jobs of regular users start in the "Unverified" state and are queued once an administrator has verified them. On the job page you can follow the progress of the individual tasks and, once results come in:
 
 - Click **View Results** to browse the extracted values in a table with one column per field. When a report does not contain the information for a field, the cell stays empty; the AI is instructed not to guess a value
-- Click **Download Excel** to export the table (empty cells stay empty), see [Excel files](#excel-files). The columns `document_id` (the ID under which the report was imported) and `study_date` help you to find the report in its source system
+- Click **Download Excel** to export the table (empty cells stay empty), see [Excel files](#excel-files)
 - Use the control panel to cancel a running job, resume a canceled one, retry failed tasks, or delete the job. Administrators additionally see buttons to verify a job and to restart it entirely
 - Click a task to see its reports and the extracted values per report
 
@@ -165,7 +165,7 @@ The "Extractions" menu item opens the wizard directly; click "Previous Jobs" in 
 
 #### Excel files
 
-The Excel files of collections, extraction jobs and subscription inboxes contain text unchanged, apart from the few exceptions below, so identifiers keep their leading zeros, and a text like `=1+1` is not taken for a formula. Text cells have the Excel format "Text", so what you type into them stays text, too, also a formula. Numbers can be used in calculations, except whole numbers with more than 15 digits, which Excel can't represent exactly and which are stored as text. The values of an array field are in one cell, separated by semicolons. Study dates are in the time zone of the server.
+The Excel files of collections, extraction jobs and subscription inboxes contain text unchanged, apart from the few exceptions below, so identifiers keep their leading zeros, and a text like `=1+1` is not taken for a formula. Text cells have the Excel format "Text", so what you type into them stays text, too, also a formula. Numbers can be used in calculations, except whole numbers with more than 15 digits, which Excel can't represent exactly and which are stored as text. The values of an array field are in one cell, separated by semicolons. Study dates are in the time zone of the server. The column `document_id` (`Document ID` for collections) contains the ID under which the report was imported, so that you can find it in its source system.
 
 Excel can't hold more than 32,767 characters in a cell, no control characters other than tabs and line breaks, and no invalid Unicode characters (e.g. U+FFFE). A longer text is shortened, with a remark at its end, and characters that are not allowed are replaced by `�`. If there are such cells, the additional sheet **Notes** lists them. Line breaks with a carriage return (CRLF or CR, e.g. from Windows) are stored as simple ones (LF), without a note.
 
