@@ -62,8 +62,8 @@ def check_embedding_dim_matches_migration(app_configs, **kwargs):
                 f"(vector({migration_dim})). Writes will fail with a pgvector "
                 f"dimension error. Either set "
                 f"EMBEDDINGS_DIM={migration_dim}, or run `makemigrations "
-                f"pgsearch` to capture the new dim and follow the §4.5 "
-                f"procedure to drop and recreate the embedding column.",
+                f"pgsearch` to capture the new dim, drop and recreate the "
+                f"embedding column, and run `embed_pending` to re-embed all reports.",
                 id="pgsearch.E001",
                 hint=(
                     "Update EMBEDDINGS_DIM in your .env to match the existing "

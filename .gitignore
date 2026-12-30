@@ -151,7 +151,6 @@ backups/
 models/
 .docker-data/
 .worktrees/
-.superpowers/
 
 # Claude Code worktrees
 .claude/worktrees/

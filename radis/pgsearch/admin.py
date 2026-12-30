@@ -125,7 +125,7 @@ class ReportSearchIndexAdmin(admin.ModelAdmin):
 
     @staticmethod
     def _embedding_pipeline_stats() -> dict[str, Any]:
-        """Snapshot for the admin badge (spec §6.8), report-centric:
+        """Snapshot for the admin badge, report-centric:
         the global processed fraction plus a breakdown of the remainder
         (queued / in progress / not queued), the active backfill run with
         a stall flag, and the subjob mechanics for the secondary line.

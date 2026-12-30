@@ -4,7 +4,7 @@ is still NULL.
 Operators run this for three scenarios:
 
 1. **Backfill.** Reports loaded before the deferred-embedding wiring shipped.
-2. **Dim or model change.** After §4.5: drop the column, re-migrate (or
+2. **Dim or model change.** Drop the column and re-migrate (or
    `ReportSearchIndex.objects.update(embedding=None)` for a same-dim model
    swap), then run this command to re-embed against the new model.
 3. **Outage recovery.** Tasks that exhausted Procrastinate retries during an
