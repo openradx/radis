@@ -4,9 +4,10 @@ is still NULL.
 Operators run this for three scenarios:
 
 1. **Backfill.** Reports loaded before the deferred-embedding wiring shipped.
-2. **Dim or model change.** After §4.5: drop the column, re-migrate (or
-   `ReportSearchIndex.objects.update(embedding=None)` for a same-dim model
-   swap), then run this command to re-embed against the new model.
+2. **Dim or model change.** Clear the stored vectors with
+   `ReportSearchIndex.objects.update(embedding=None)`, for a new dim also
+   migrate the column (see the `pgsearch.E001` check), then run this command
+   to re-embed against the new model.
 3. **Outage recovery.** Tasks that exhausted Procrastinate retries during an
    extended embedding-service outage — re-run after the service recovers.
 

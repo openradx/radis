@@ -101,7 +101,7 @@ class ActiveBackfillError(Exception):
 
 
 def create_backfill_run(total_reports: int, triggered_by: str) -> EmbeddingBackfillRun:
-    """Create the run row for a backfill, enforcing single-active (§6.8).
+    """Create the run row for a backfill, enforcing single-active.
 
     Refuses while a run with live subjobs is active. An active run with NO
     live subjobs and an unfinished counter is abandoned (jobs lost to retry

@@ -1,4 +1,4 @@
-"""Tests for the EmbeddingBackfillRun model (spec §6.8)."""
+"""Tests for the EmbeddingBackfillRun model."""
 
 import json
 

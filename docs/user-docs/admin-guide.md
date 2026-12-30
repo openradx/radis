@@ -132,7 +132,7 @@ By default RADIS runs full-text search only. Setting `EMBEDDINGS_MODEL` adds a S
 
 - `EMBEDDINGS_MODEL`: The embedding model, in the same `model[?param=value]` form. Leave empty for full-text search only
 - `EMBEDDINGS_BASE_URL`, `EMBEDDINGS_API_KEY`: Default to `LLM_BASE_URL` and `LLM_API_KEY`. Set them only when embeddings are served from a different endpoint, which is the normal case for vLLM and SGLang since they serve one model per process
-- `EMBEDDINGS_DIM`: Vector width (default `1024`). This is coupled to the database schema: changing it after deployment requires dropping the embedding column, re-migrating, and re-embedding all reports. If the model spec also sets `dimensions`, both must agree; RADIS checks this at startup
+- `EMBEDDINGS_DIM`: Vector width (default `1024`). This is coupled to the database schema: changing it after deployment requires a new migration, clearing the stored vectors, and re-embedding all reports; the error that RADIS then raises at startup (`pgsearch.E001`) names the steps. If the model spec also sets `dimensions`, both must agree; RADIS checks this at startup
 - `EMBEDDINGS_QUERY_INSTRUCTION`: Model-specific instruction prefix for the description text that is embedded (some models, e.g. Qwen3-Embedding, want one)
 - `EMBEDDINGS_QUERY_CACHE_TIMEOUT_SECONDS`: How long a query's vector stays cached (default 900 s). A swap that changes the model name, endpoint or parameters misses the old vectors by itself; lower it (and `SEARCH_RANKING_CACHE_TIMEOUT_SECONDS`) temporarily, or clear the cache, when the weights behind an unchanged endpoint and model name are replaced
 
