@@ -6,6 +6,7 @@ from django.core import mail
 from procrastinate.contrib.django.models import ProcrastinateJob
 
 from radis.core.models import AnalysisJob, AnalysisTask
+from radis.core.utils.model_utils import cancel_job
 from radis.extractions import site as extraction_site
 from radis.extractions.factories import ExtractionJobFactory, ExtractionTaskFactory
 from radis.extractions.models import ExtractionInstance, ExtractionJob, ExtractionTask
@@ -415,3 +416,181 @@ def test_preparation_failure_does_not_overwrite_a_cancel_issued_during_the_count
     assert job.queued_job_id is None
     assert not job.tasks.exists()
     assert len(mail.outbox) == 0
+
+
+def _prepared_job(monkeypatch, settings, doc_count: int, retrieve=None, **job_kwargs):
+    """A job whose search matches ``doc_count`` reports, two per task."""
+    settings.EXTRACTION_TASK_BATCH_SIZE = 2
+    doc_ids = [f"DOC-{i}" for i in range(doc_count)]
+    for doc_id in doc_ids:
+        ReportFactory.create(document_id=doc_id)
+    provider = ExtractionRetrievalProvider(
+        name="dummy",
+        count=lambda _search: len(doc_ids),
+        retrieve=(lambda _search: retrieve(doc_ids)) if retrieve else (lambda _search: doc_ids),
+    )
+    monkeypatch.setattr(extraction_site, "extraction_retrieval_provider", provider)
+    job_kwargs.setdefault("status", AnalysisJob.Status.PENDING)
+    return ExtractionJobFactory.create(
+        owner=UserFactory.create(is_active=True), group=GroupFactory.create(), **job_kwargs
+    )
+
+
+def _cancel_right_after_the_worker_loads_the_job(monkeypatch):
+    """The user's cancel lands between the worker reading the job and its first write."""
+    real_get = ExtractionJob.objects.get
+
+    def get_then_cancel(*args, **kwargs):
+        job = real_get(*args, **kwargs)
+        cancel_job(real_get(pk=job.pk))
+        return job
+
+    monkeypatch.setattr(ExtractionJob.objects, "get", get_then_cancel)
+
+
+@pytest.mark.django_db
+def test_normal_preparation_ends_pending_with_every_task_enqueued_once(monkeypatch, settings):
+    job = _prepared_job(monkeypatch, settings, doc_count=5)
+
+    with patch.object(ExtractionTask, "delay", autospec=True) as mock_delay:
+        process_extraction_job(int(job.pk))
+
+    job.refresh_from_db()
+    assert job.status == AnalysisJob.Status.PENDING
+    assert job.queued_job_id is None
+    assert job.tasks.count() == 3
+    enqueued = [call.args[0].pk for call in mock_delay.call_args_list]
+    assert sorted(enqueued) == sorted(job.tasks.values_list("pk", flat=True))
+
+
+@pytest.mark.django_db
+def test_cancel_during_retrieval_is_not_overwritten_by_the_pending_flip(monkeypatch, settings):
+    """Regression test for #358: retrieving a large cohort takes long enough for the user
+    to cancel the PREPARING job. The end of the preparation must not put the job back to
+    PENDING and run it, and the tasks it created must end like the ones cancel_job saw."""
+
+    def retrieve_while_the_user_cancels(doc_ids):
+        yield from doc_ids[:3]
+        cancel_job(ExtractionJob.objects.get())
+        yield from doc_ids[3:]
+
+    job = _prepared_job(
+        monkeypatch, settings, doc_count=8, retrieve=retrieve_while_the_user_cancels
+    )
+
+    with patch.object(ExtractionTask, "delay", autospec=True) as mock_delay:
+        process_extraction_job(int(job.pk))
+
+    job.refresh_from_db()
+    assert job.status == AnalysisJob.Status.CANCELED
+    assert job.queued_job_id is None
+    mock_delay.assert_not_called()
+    assert set(job.tasks.values_list("status", flat=True)) == {AnalysisTask.Status.CANCELED}
+    # The whole cohort is prepared, so resuming the job later covers all of it.
+    assert job.tasks.count() == 4
+
+
+@pytest.mark.django_db
+def test_cancel_before_preparation_starts_is_not_overwritten(monkeypatch, settings):
+    retrieved = []
+
+    def retrieve(doc_ids):
+        retrieved.append(True)
+        return doc_ids
+
+    job = _prepared_job(monkeypatch, settings, doc_count=2, retrieve=retrieve)
+    _cancel_right_after_the_worker_loads_the_job(monkeypatch)
+
+    with patch.object(ExtractionTask, "delay", autospec=True) as mock_delay:
+        process_extraction_job(int(job.pk))
+
+    job.refresh_from_db()
+    assert job.status == AnalysisJob.Status.CANCELED
+    assert not retrieved
+    assert not job.tasks.exists()
+    mock_delay.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_cancel_of_a_crashed_preparation_keeps_its_canceled_tasks(monkeypatch, settings):
+    """A re-run after a crash drops the leftover tasks to rebuild them. It must not do
+    that to a job that was canceled meanwhile: nothing would rebuild them."""
+    job = _prepared_job(monkeypatch, settings, doc_count=2, status=AnalysisJob.Status.PREPARING)
+    leftover = ExtractionTaskFactory.create(job=job, status=AnalysisTask.Status.PENDING)
+    _cancel_right_after_the_worker_loads_the_job(monkeypatch)
+
+    with patch.object(ExtractionTask, "delay", autospec=True) as mock_delay:
+        process_extraction_job(int(job.pk))
+
+    job.refresh_from_db()
+    leftover.refresh_from_db()
+    assert job.status == AnalysisJob.Status.CANCELED
+    assert leftover.status == AnalysisTask.Status.CANCELED
+    mock_delay.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_cancel_while_resuming_is_not_overwritten(monkeypatch, settings):
+    job = _prepared_job(monkeypatch, settings, doc_count=0)
+    task = ExtractionTaskFactory.create(job=job, status=AnalysisTask.Status.PENDING)
+    _cancel_right_after_the_worker_loads_the_job(monkeypatch)
+
+    with patch.object(ExtractionTask, "delay", autospec=True) as mock_delay:
+        process_extraction_job(int(job.pk))
+
+    job.refresh_from_db()
+    task.refresh_from_db()
+    assert job.status == AnalysisJob.Status.CANCELED
+    assert job.queued_job_id is None
+    assert task.status == AnalysisTask.Status.CANCELED
+    mock_delay.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_resuming_a_job_that_is_already_running_enqueues_its_unqueued_tasks(monkeypatch, settings):
+    job = _prepared_job(monkeypatch, settings, doc_count=0)
+    ExtractionTaskFactory.create(job=job, status=AnalysisTask.Status.PENDING)
+    real_get = ExtractionJob.objects.get
+
+    def get_then_a_task_starts(*args, **kwargs):
+        loaded = real_get(*args, **kwargs)
+        ExtractionJob.objects.filter(pk=loaded.pk).update(status=AnalysisJob.Status.IN_PROGRESS)
+        return loaded
+
+    monkeypatch.setattr(ExtractionJob.objects, "get", get_then_a_task_starts)
+
+    with patch.object(ExtractionTask, "delay", autospec=True) as mock_delay:
+        process_extraction_job(int(job.pk))
+
+    job.refresh_from_db()
+    assert job.status == AnalysisJob.Status.IN_PROGRESS
+    mock_delay.assert_called_once()
+
+
+@pytest.mark.django_db
+def test_queueing_a_job_does_not_write_its_status(settings):
+    """delay() runs after the queue row is committed, so a worker can already be
+    preparing the job when delay() stores the row's id."""
+    settings.PROCRASTINATE_READONLY_MODELS = False
+    job = ExtractionJobFactory.create(owner=UserFactory.create(), status=AnalysisJob.Status.PENDING)
+    queue_row = ProcrastinateJob.objects.create(
+        queue_name="default",
+        task_name="radis.extractions.tasks.process_extraction_job",
+        priority=0,
+        args={},
+        status="todo",
+        attempts=0,
+        abort_requested=False,
+    )
+
+    def defer_then_the_worker_starts(**_kwargs):
+        ExtractionJob.objects.filter(pk=job.pk).update(status=AnalysisJob.Status.PREPARING)
+        return queue_row.pk
+
+    with patch("radis.extractions.models.app.configure_task") as configure_task:
+        configure_task.return_value.defer.side_effect = defer_then_the_worker_starts
+        job.delay()
+
+    job.refresh_from_db()
+    assert job.status == AnalysisJob.Status.PREPARING
+    assert job.queued_job_id == queue_row.pk

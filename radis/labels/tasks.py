@@ -56,11 +56,20 @@ def process_labeling_job(job_id: int) -> None:
         return
 
     logger.info("Preparing labeling job %s (trigger=%s).", job.pk, job.trigger)
-    job.tasks.all().delete()  # wipe partial rows from any prior crashed attempt (idempotent)
+    # Conditional like the writes below: an admin cancel can land right after the read
+    # above, and a save() of this instance would put the job back to PREPARING.
+    started_at = job.started_at or timezone.now()  # preserve the start time across retries
+    claimed = LabelingJob.objects.filter(pk=job.pk, status=job.status).update(
+        status=AnalysisJob.Status.PREPARING, started_at=started_at
+    )
+    if not claimed:
+        logger.warning(
+            "Labeling job %s left %s before preparation started; ignoring.", job.pk, job.status
+        )
+        return
     job.status = AnalysisJob.Status.PREPARING
-    if not job.started_at:  # preserve the original start time across retries
-        job.started_at = timezone.now()
-    job.save()
+    job.started_at = started_at
+    job.tasks.all().delete()  # wipe partial rows from any prior crashed attempt (idempotent)
 
     _create_labeling_tasks_streaming(job)
 
