@@ -167,7 +167,7 @@ The "Extractions" menu item opens the wizard directly; click "Previous Jobs" in 
 
 The Excel files of collections, extraction jobs and subscription inboxes contain text unchanged, so identifiers keep their leading zeros, and a text like `=1+1` is not taken for a formula. Text cells have the Excel format "Text", so what you type into them stays text, too, also a formula. Numbers can be used in calculations, except whole numbers with more than 15 digits, which Excel can't represent exactly and which are stored as text. The values of an array field are in one cell, separated by semicolons. Study dates are in the time zone of the server.
 
-Excel can't hold more than 32,767 characters in a cell and no control characters. A longer text is shortened, with a remark at its end, and control characters are replaced by `�`. If there are such cells, the additional sheet **Notes** lists them.
+Excel can't hold more than 32,767 characters in a cell and no control characters other than tabs and line breaks. A longer text is shortened, with a remark at its end, and other control characters are replaced by `�`. If there are such cells, the additional sheet **Notes** lists them. Line breaks with a carriage return (CRLF or CR, e.g. from Windows) are stored as simple ones (LF), without a note.
 
 ### 7. Chats (AI Assistant)
 
