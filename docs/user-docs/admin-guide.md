@@ -354,7 +354,7 @@ Separate several schemes with commas. A report whose link is empty or has anothe
 Withdrawing takes a report out of circulation without deleting it. Users can
 no longer find or open it: it disappears from search, report lists,
 collections and their Excel export, notes, chats, subscription inboxes and
-their CSV, and extraction results, and links to it show "Not Found".
+their Excel export, and extraction results, and links to it show "Not Found".
 Extraction and subscription tasks skip it from then on. A task that is already
 running skips it too, unless it has already sent that report to the LLM.
 Nothing is deleted: the report and the notes, collection entries, chats, inbox
@@ -470,7 +470,7 @@ Subscriptions are refreshed at the top of every hour. Each refresh looks at the 
 2. **View All Subscriptions**: Click on a subscription entry to view its full details, including its owner, group, and "last refreshed" timestamp. Changing "last refreshed" changes which reports the next refresh treats as new
 3. **Delete a Subscription**: Subscriptions can be removed if necessary using the Delete action. This also deletes the inbox items collected so far
 
-The subscription list only shows a user's own subscriptions. Staff users can still open any user's inbox and its CSV export by URL (the subscription ID is shown in Django Admin).
+The subscription list only shows a user's own subscriptions. Staff users can still open any user's inbox and its Excel export by URL (the subscription ID is shown in Django Admin).
 
 A refresh only considers reports of the group the subscription was created in. The owner's current active group has no effect on it, so a subscription keeps collecting reports while its owner has another group (or none) active. What matters is membership: a subscription whose owner has been removed from its group is skipped by the hourly refresh and resumes, with the reports it missed meanwhile, once the owner is a member again. The same happens while the owner's account is deactivated. Reports already collected stay in the inbox. Delete the subscription in Django Admin if it should stop for good or its inbox should go.
 

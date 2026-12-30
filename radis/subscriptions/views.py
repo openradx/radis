@@ -8,6 +8,7 @@ from adit_radis_shared.common.mixins import (
     RelatedPaginationMixin,
 )
 from adit_radis_shared.common.types import AuthenticatedHttpRequest
+from django.contrib import messages
 from django.contrib.auth.mixins import (
     LoginRequiredMixin,
     PermissionRequiredMixin,
@@ -17,14 +18,15 @@ from django.contrib.messages.views import SuccessMessageMixin
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Q, QuerySet
 from django.forms.models import BaseInlineFormSet
-from django.http import HttpResponse, HttpResponseRedirect, StreamingHttpResponse
+from django.http import HttpResponse, HttpResponseRedirect
+from django.shortcuts import redirect
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
 from django.utils.text import slugify
 from django.views.generic import CreateView, DeleteView, DetailView, UpdateView
 from django_tables2 import SingleTableView
 
-from radis.core.utils.csv_export import stream_csv_response
+from radis.core.utils.excel_export import TooManyRowsError, create_excel_response
 from radis.subscriptions.filters import SubscribedItemFilter, SubscriptionFilter
 from radis.subscriptions.tables import SubscriptionTable
 
@@ -34,7 +36,7 @@ from .forms import (
     SubscriptionForm,
 )
 from .models import SubscribedItem, Subscription
-from .utils.csv_export import iter_subscribed_item_rows
+from .utils.exporters import export_subscribed_items
 
 logger = getLogger(__name__)
 
@@ -303,7 +305,7 @@ class SubscriptionInboxView(
 
 
 class SubscriptionInboxDownloadView(LoginRequiredMixin, RelatedFilterMixin, DetailView):
-    """Stream subscription inbox items as a CSV download.
+    """Download subscription inbox items as Excel file.
 
     Applies the same filters as SubscriptionInboxView (ignoring pagination),
     but additionally excludes items without extraction results — the download
@@ -368,8 +370,7 @@ class SubscriptionInboxDownloadView(LoginRequiredMixin, RelatedFilterMixin, Deta
         """Required by RelatedFilterMixin."""
         return self.get_related_queryset()
 
-    def get(self, _request: AuthenticatedHttpRequest, *_args, **_kwargs) -> StreamingHttpResponse:
-        """Stream the CSV file response."""
+    def get(self, _request: AuthenticatedHttpRequest, *_args, **_kwargs) -> HttpResponse:
         subscription = cast(Subscription, self.get_object())
 
         # Manually instantiate the filterset to apply filters
@@ -382,13 +383,14 @@ class SubscriptionInboxDownloadView(LoginRequiredMixin, RelatedFilterMixin, Deta
         # Get the filtered queryset from filterset.qs
         filtered_items = filterset.qs
 
-        return stream_csv_response(
-            iter_subscribed_item_rows(subscription, filtered_items),
-            self._build_filename(subscription),
-            f"subscription {subscription.pk}",
-        )
+        try:
+            export = export_subscribed_items(subscription, filtered_items)
+        except TooManyRowsError as err:
+            messages.error(self.request, f"The extractions can't be downloaded. {err}")
+            return redirect("subscription_inbox", pk=subscription.pk)
+        return create_excel_response(export, self._build_filename(subscription))
 
     def _build_filename(self, subscription: Subscription) -> str:
-        """Generate a descriptive CSV filename for the subscription."""
+        """Generate a descriptive filename for the subscription."""
         slug = slugify(subscription.name) or "inbox"
-        return f"subscription_{subscription.pk}_{slug}.csv"
+        return f"subscription_{subscription.pk}_{slug}.xlsx"

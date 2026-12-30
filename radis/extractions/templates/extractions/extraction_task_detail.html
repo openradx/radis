@@ -2,7 +2,6 @@
 {% load bootstrap_icon from common_extras %}
 {% load render_table from django_tables2 %}
 {% load analysis_task_status_css_class from core_extras %}
-{% load task_control_panel from extractions_extras %}
 {% block title %}
     Extraction Task
 {% endblock title %}
@@ -12,55 +11,45 @@
 {% block content %}
     {% with task.job as job %}
         <dl class="row">
-            <dt class="col-sm-3">Task ID</dt>
-            <dd class="col-sm-9">
+            <c-detail-row label="Task ID">
                 {{ task.id }}
-            </dd>
-            <dt class="col-sm-3">Job ID</dt>
-            <dd class="col-sm-9">
+            </c-detail-row>
+            <c-detail-row label="Job ID">
                 <a href="{% url job_url_name job.id %}">
                     {{ job.id }}
                     {% bootstrap_icon "box-arrow-in-down-right" %}
                 </a>
-            </dd>
-            <dt class="col-sm-3">Status</dt>
-            <dd class="col-sm-9">
+            </c-detail-row>
+            <c-detail-row label="Status">
                 <span class="{{ task.status|analysis_task_status_css_class }}">{{ task.get_status_display }}</span>
-            </dd>
-            <dt class="col-sm-3">Attempts</dt>
-            <dd class="col-sm-9">
+            </c-detail-row>
+            <c-detail-row label="Attempts">
                 {{ task.attempts|default:"—" }}
-            </dd>
-            <dt class="col-sm-3">Message</dt>
-            <dd class="col-sm-9">
+            </c-detail-row>
+            <c-detail-row label="Message">
                 {{ task.message|default:"—" }}
-            </dd>
+            </c-detail-row>
             {% if user.is_staff %}
-                <dt class="col-sm-3">Created By</dt>
-                <dd class="col-sm-9">
+                <c-detail-row label="Created By">
                     {{ job.owner }}
-                </dd>
+                </c-detail-row>
             {% endif %}
-            <dt class="col-sm-3">Created At</dt>
-            <dd class="col-sm-9">
+            <c-detail-row label="Created At">
                 {{ task.created_at }}
-            </dd>
-            <dt class="col-sm-3">Started At</dt>
-            <dd class="col-sm-9">
+            </c-detail-row>
+            <c-detail-row label="Started At">
                 {{ task.started_at|default:"—" }}
-            </dd>
-            <dt class="col-sm-3">Finished At</dt>
-            <dd class="col-sm-9">
+            </c-detail-row>
+            <c-detail-row label="Finished At">
                 {{ task.ended_at|default:"—" }}
-            </dd>
+            </c-detail-row>
             {% if user.is_staff %}
-                <dt class="col-sm-3">Log</dt>
-                <dd class="col-sm-9">
+                <c-detail-row label="Log">
                     <div>{{ task.log|default:"—" }}</div>
-                </dd>
+                </c-detail-row>
             {% endif %}
         </dl>
     {% endwith %}
     {% render_table table %}
-    {% task_control_panel %}
+    <c-task-actions prefix="extraction" :task="task" />
 {% endblock content %}

@@ -1,8 +1,10 @@
+{# The buttons for what the user can do with a report, including those that other apps register. #}
+<c-vars :report="None" :details-button="True" />
 {% load bootstrap_icon from common_extras %}
 {% load allowed_pacs_link can_view_report from reports_extras %}
 <div class="mt-2 d-flex justify-content-between">
     <div class="d-flex gap-2">
-        {% if not hide_view_button %}
+        {% if details_button %}
             {% can_view_report report as viewable %}
             <a href="{% url 'report_detail' report.id %}"
                class="btn btn-secondary btn-sm {% if not viewable %}disabled{% endif %}"

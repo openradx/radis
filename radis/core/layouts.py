@@ -7,7 +7,7 @@ from django.utils.html import conditional_escape
 
 
 class Formset(LayoutObject):
-    template = "cotton/formset.html"
+    template = "core/_formset.html"
 
     def __init__(self, formset_name_in_context, **kwargs):
         self.formset_name_in_context = formset_name_in_context

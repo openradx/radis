@@ -290,7 +290,8 @@ def test_the_filters_are_the_same_in_both_modes() -> None:
 
 def test_description_partial_escapes_its_value() -> None:
     html = render_to_string(
-        "search/form_elements/description_input.html", {"value": "a </textarea><b>"}
+        "search/form_elements/description_input.html",
+        {"description_value": "a </textarea><b>"},
     )
     assert ">a &lt;/textarea&gt;&lt;b&gt;</textarea>" in html
 

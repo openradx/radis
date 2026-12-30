@@ -1,58 +1,47 @@
-from io import BytesIO
+from collections.abc import Iterator
+from typing import Any
 
-import pandas as pd
-from django.utils import formats
+from django.utils import timezone
+
+from radis.core.utils.excel_export import ExcelExport
 
 from ..models import Collection
 
 
-def export_collection(collection: Collection) -> BytesIO:
-    header = (
-        "PACS",
-        "Patient ID",
-        "Patient Birth Date",
-        "Study Date",
-        "Study Description",
-        "Study Instance UID",
-        "Accession Number",
-        "Modalities",
-        "Content",
+def export_collection(collection: Collection) -> ExcelExport:
+    export = ExcelExport()
+    export.add_sheet(
+        "Reports",
+        [
+            "Document ID",
+            "PACS",
+            "Patient ID",
+            "Patient Birth Date",
+            "Study Date",
+            "Study Description",
+            "Study Instance UID",
+            "Accession Number",
+            "Modalities",
+            "Content",
+        ],
+        _iter_rows(collection),
     )
+    return export
 
-    rows = []
-    for report in collection.reports.live():  # type: ignore[attr-defined]
-        birth_date = formats.date_format(report.patient_birth_date, "SHORT_DATE_FORMAT")
-        study_date = formats.date_format(report.study_datetime, "SHORT_DATE_FORMAT")
-        modalities = ", ".join(modality.code for modality in report.modalities.all())
 
-        row = (
+def _iter_rows(collection: Collection) -> Iterator[list[Any]]:
+    reports = collection.reports.live().prefetch_related("modalities")  # type: ignore[attr-defined]
+
+    for report in reports.iterator(chunk_size=1000):
+        yield [
+            report.document_id,
             report.pacs_name,
             report.patient_id,
-            birth_date,
-            study_date,
+            report.patient_birth_date,
+            timezone.localdate(report.study_datetime),
             report.study_description,
             report.study_instance_uid,
             report.accession_number,
-            modalities,
+            ", ".join(modality.code for modality in report.modalities.all()),
             report.body,
-        )
-        rows.append(row)
-
-    file = BytesIO()
-    with pd.ExcelWriter(
-        file,
-        date_format=formats.get_format("SHORT_DATE_FORMAT"),
-        engine="openpyxl",
-    ) as writer:
-        df = pd.DataFrame(rows, columns=header)
-        df.to_excel(writer, index=False)
-
-        # Report fields are text, but openpyxl infers a formula or error cell from
-        # values like "=..." or "#N/A". A string cell shows them unchanged, and the
-        # quote prefix keeps them text when a user edits the cell in Excel.
-        for cells in writer.book.active.iter_rows(min_row=2):
-            for cell in cells:
-                cell.data_type = "s"
-                cell.quotePrefix = True
-
-    return file
+        ]

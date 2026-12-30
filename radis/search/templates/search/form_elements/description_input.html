@@ -11,6 +11,6 @@
               aria-label="Description of the reports you are looking for"
               placeholder="Describe the reports you are looking for"
               :disabled="mode !== 'semantic'"
-              @keydown.enter="if (!$event.shiftKey) { $event.preventDefault(); $el.form.requestSubmit() }">{{ value }}</textarea>
+              @keydown.enter="if (!$event.shiftKey) { $event.preventDefault(); $el.form.requestSubmit() }">{{ description_value }}</textarea>
     <button type="submit" class="btn btn-primary" aria-label="Search">{% bootstrap_icon "search" 20 %}</button>
 </div>
