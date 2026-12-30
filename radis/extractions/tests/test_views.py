@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from io import BytesIO
 
 import pytest
@@ -15,7 +15,7 @@ from radis.extractions.factories import (
     ExtractionTaskFactory,
     OutputFieldFactory,
 )
-from radis.extractions.models import ExtractionJob, OutputType
+from radis.extractions.models import ExtractionInstance, ExtractionJob, OutputType
 from radis.reports.factories import LanguageFactory, ModalityFactory, ReportFactory
 from radis.reports.models import Report
 
@@ -40,9 +40,21 @@ def _hide_toolbar(_request):
     return False
 
 
+EXPORT_COLUMNS = ("instance_id", "report_id", "document_id", "study_date", "is_processed")
+
+
 def _read_rows(response) -> list[tuple]:
     sheet = load_workbook(BytesIO(response.content))["Results"]
     return list(sheet.iter_rows(values_only=True))
+
+
+def _get_export_values(instance: ExtractionInstance) -> tuple:
+    """Return the values of all export columns before "is_processed"."""
+    report = instance.report
+    study_date = timezone.localdate(report.study_datetime)
+    # openpyxl reads a date cell as datetime
+    study_midnight = datetime.combine(study_date, time())
+    return (instance.pk, report.pk, report.document_id, study_midnight)
 
 
 @pytest.mark.django_db
@@ -287,8 +299,8 @@ def test_extraction_result_download_view(client: Client):
     assert f"extraction_job_{job.pk}" in response["Content-Disposition"]
 
     assert _read_rows(response) == [
-        ("instance_id", "report_id", "is_processed", "field_one", "field_two", "field_bool"),
-        (instance.pk, instance.report.pk, "yes", "value", 42, "no"),
+        (*EXPORT_COLUMNS, "field_one", "field_two", "field_bool"),
+        (*_get_export_values(instance), "yes", "value", 42, "no"),
     ]
 
 
@@ -345,8 +357,7 @@ def test_extraction_result_download_view_null_value_is_empty_cell(client: Client
     assert response.status_code == 200
 
     assert _read_rows(response)[1] == (
-        instance.pk,
-        instance.report.pk,
+        *_get_export_values(instance),
         "yes",
         None,
         "zervikal",
@@ -376,7 +387,7 @@ def test_extraction_result_download_view_no_instances(client: Client):
     response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
 
-    assert _read_rows(response) == [("instance_id", "report_id", "is_processed", "field_one")]
+    assert _read_rows(response) == [(*EXPORT_COLUMNS, "field_one")]
 
 
 @override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})
@@ -399,8 +410,8 @@ def test_extraction_result_download_view_no_output_fields(client: Client):
     assert response.status_code == 200
 
     assert _read_rows(response) == [
-        ("instance_id", "report_id", "is_processed"),
-        (instance.pk, instance.report.pk, "no"),
+        EXPORT_COLUMNS,
+        (*_get_export_values(instance), "no"),
     ]
 
 
