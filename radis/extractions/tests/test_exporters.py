@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from io import BytesIO
 
 import pytest
@@ -6,6 +7,7 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 from openpyxl import load_workbook
+from pytest_django.fixtures import Settings
 from pytest_mock import MockerFixture
 
 from radis.extractions.factories import (
@@ -34,10 +36,28 @@ def test_export_skips_withdrawn_reports():
     sheet = load_workbook(BytesIO(export_extraction_results(job).save()))["Results"]
     rows = list(sheet.iter_rows(values_only=True))
 
-    assert rows[0] == ("instance_id", "report_id", "is_processed")
-    assert rows[1:] == [(live_instance.pk, live_report.pk, "yes")]
+    assert [row[:2] for row in rows[1:]] == [(live_instance.pk, live_report.pk)]
     # Both instance rows survive; only the export skips the withdrawn one.
     assert ExtractionInstance.objects.filter(task__job=job).count() == 2
+
+
+@pytest.mark.django_db
+def test_export_identifies_reports(settings: Settings):
+    settings.TIME_ZONE = "Europe/Berlin"
+    job = ExtractionJobFactory.create()
+    report = ReportFactory.create(
+        language=LanguageFactory.create(code="en"),
+        document_id="0012345",
+        study_datetime=datetime(2024, 3, 14, 23, 30, tzinfo=UTC),
+    )
+    instance = ExtractionInstanceFactory.create(task__job=job, report=report, is_processed=True)
+
+    sheet = load_workbook(BytesIO(export_extraction_results(job).save()))["Results"]
+
+    header, row = sheet.iter_rows(values_only=True)
+    assert header == ("instance_id", "report_id", "document_id", "study_date", "is_processed")
+    assert row == (instance.pk, report.pk, "0012345", datetime(2024, 3, 15), "yes")
+    assert sheet["C2"].number_format == "@"
 
 
 @pytest.mark.django_db
@@ -63,9 +83,9 @@ def test_download_keeps_text_and_numbers(client: Client):
     response = client.get(reverse("extraction_result_download", args=[job.pk]))
 
     header, row = load_workbook(BytesIO(response.content))["Results"].iter_rows()
-    assert [cell.value for cell in header[3:]] == list(output)
+    assert [cell.value for cell in header[5:]] == list(output)
     assert {cell.data_type for cell in header} == {"s"}
-    assert [(cell.data_type, cell.value) for cell in row[3:]] == [
+    assert [(cell.data_type, cell.value) for cell in row[5:]] == [
         ("s", "=1+1"),
         ("s", "0012345"),
         ("s", "none;\n@SUM(1)"),
@@ -100,7 +120,7 @@ def test_missing_value_has_cell_format_of_field(
 
     sheet = load_workbook(BytesIO(export_extraction_results(job).save()))["Results"]
 
-    assert (sheet["D2"].value, sheet["D2"].number_format) == (None, number_format)
+    assert (sheet["F2"].value, sheet["F2"].number_format) == (None, number_format)
 
 
 @pytest.mark.django_db

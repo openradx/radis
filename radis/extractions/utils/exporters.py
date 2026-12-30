@@ -1,6 +1,8 @@
 from collections.abc import Iterator
 from typing import Any
 
+from django.utils import timezone
+
 from radis.core.utils.excel_export import ExcelExport
 from radis.extractions.models import ExtractionInstance, ExtractionJob, OutputField, OutputType
 
@@ -11,7 +13,14 @@ def export_extraction_results(job: ExtractionJob) -> ExcelExport:
     export = ExcelExport()
     export.add_sheet(
         "Results",
-        ["instance_id", "report_id", "is_processed", *(field.name for field in fields)],
+        [
+            "instance_id",
+            "report_id",
+            "document_id",
+            "study_date",
+            "is_processed",
+            *(field.name for field in fields),
+        ],
         _iter_rows(job, fields),
     )
     return export
@@ -33,14 +42,30 @@ def _iter_rows(job: ExtractionJob, fields: list[OutputField]) -> Iterator[list[A
     instances = (
         ExtractionInstance.objects.filter(task__job=job, report__withdrawn_at__isnull=True)
         .order_by("pk")
-        .values_list("pk", "report_id", "is_processed", "output")
+        .values_list(
+            "pk",
+            "report_id",
+            "report__document_id",
+            "report__study_datetime",
+            "is_processed",
+            "output",
+        )
     )
 
-    for instance_id, report_id, is_processed, output in instances.iterator():
+    for (
+        instance_id,
+        report_id,
+        document_id,
+        study_datetime,
+        is_processed,
+        output,
+    ) in instances.iterator():
         values = output or {}
         yield [
             instance_id,
             report_id,
+            document_id,
+            timezone.localdate(study_datetime),
             is_processed,
             *(get_field_value(field, values.get(field.name)) for field in fields),
         ]
