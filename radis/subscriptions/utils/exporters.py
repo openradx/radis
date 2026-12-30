@@ -5,6 +5,8 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from radis.core.utils.excel_export import ExcelExport
+from radis.extractions.models import OutputField
+from radis.extractions.utils.exporters import get_field_value
 from radis.subscriptions.models import SubscribedItem, Subscription
 
 
@@ -14,7 +16,7 @@ def export_subscribed_items(
     """Export the extraction results of the items in the (already filtered) queryset."""
     # One query for both, so that the columns stay aligned with the results,
     # which are stored by the primary key of the field.
-    fields = list(subscription.output_fields.order_by("pk").values_list("pk", "name"))
+    fields = list(subscription.output_fields.order_by("pk"))
 
     export = ExcelExport()
     export.add_sheet(
@@ -26,14 +28,16 @@ def export_subscribed_items(
             "study_date",
             "study_description",
             "modalities",
-            *(name for _, name in fields),
+            *(field.name for field in fields),
         ],
-        _iter_rows(queryset, [str(pk) for pk, _ in fields]),
+        _iter_rows(queryset, fields),
     )
     return export
 
 
-def _iter_rows(queryset: QuerySet[SubscribedItem], field_keys: list[str]) -> Iterator[list[Any]]:
+def _iter_rows(
+    queryset: QuerySet[SubscribedItem], fields: list[OutputField]
+) -> Iterator[list[Any]]:
     items = queryset.select_related("report").prefetch_related("report__modalities")
 
     for item in items.iterator(chunk_size=1000):
@@ -46,5 +50,5 @@ def _iter_rows(queryset: QuerySet[SubscribedItem], field_keys: list[str]) -> Ite
             timezone.localdate(report.study_datetime),
             report.study_description,
             ",".join(sorted(modality.code for modality in report.modalities.all())),
-            *(results.get(key) for key in field_keys),
+            *(get_field_value(field, results.get(str(field.pk))) for field in fields),
         ]

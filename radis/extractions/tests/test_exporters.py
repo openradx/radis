@@ -13,7 +13,7 @@ from radis.extractions.factories import (
     ExtractionJobFactory,
     OutputFieldFactory,
 )
-from radis.extractions.models import ExtractionInstance
+from radis.extractions.models import ExtractionInstance, OutputType
 from radis.extractions.utils.exporters import export_extraction_results
 from radis.reports.factories import LanguageFactory, ReportFactory
 from radis.reports.models import Report
@@ -76,6 +76,31 @@ def test_download_keeps_text_and_numbers(client: Client):
         ("s", "no"),
         ("n", None),
     ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("output", [{"field": None}, {}, None])
+@pytest.mark.parametrize(
+    "output_type,is_array,number_format",
+    [
+        (OutputType.TEXT, False, "@"),
+        (OutputType.SELECTION, False, "@"),
+        (OutputType.BOOLEAN, False, "@"),
+        (OutputType.NUMERIC, True, "@"),
+        (OutputType.NUMERIC, False, "General"),
+    ],
+)
+def test_missing_value_has_cell_format_of_field(
+    output: dict | None, output_type: OutputType, is_array: bool, number_format: str
+):
+    job = ExtractionJobFactory.create()
+    OutputFieldFactory.create(job=job, name="field", output_type=output_type, is_array=is_array)
+    report = ReportFactory.create(language=LanguageFactory.create(code="en"))
+    ExtractionInstanceFactory.create(task__job=job, report=report, output=output)
+
+    sheet = load_workbook(BytesIO(export_extraction_results(job).save()))["Results"]
+
+    assert (sheet["D2"].value, sheet["D2"].number_format) == (None, number_format)
 
 
 @pytest.mark.django_db

@@ -138,6 +138,9 @@ class CollectionExportView(LoginRequiredMixin, SingleObjectMixin, View):
             export = export_collection(collection)
         except TooManyRowsError as err:
             messages.error(request, f"The collection can't be exported. {err}")
+            if collection.owner != request.user:
+                # Staff can export the collections of others, but not open them
+                return redirect("collection_list")
             return redirect("collection_detail", pk=collection.pk)
 
         return create_excel_response(export, f"collection_{collection.pk}.xlsx")

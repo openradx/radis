@@ -14,6 +14,7 @@ from openpyxl import load_workbook
 from pytest_mock import MockerFixture
 
 from radis.extractions.factories import OutputFieldFactory
+from radis.extractions.models import OutputType
 from radis.reports.factories import LanguageFactory, ReportFactory
 from radis.reports.models import Modality, Report
 from radis.subscriptions.factories import (
@@ -798,6 +799,28 @@ def test_subscription_inbox_download_keeps_text_numbers_and_dates(client: Client
         "change": ("n", -5),
         "codes": ("s", "a; b"),
     }
+
+
+@pytest.mark.django_db
+def test_subscription_inbox_download_formats_missing_text_as_text(client: Client):
+    subscription = create_test_subscription()
+    text = OutputFieldFactory.create(
+        subscription=subscription, job=None, name="text", output_type=OutputType.TEXT
+    )
+    number = OutputFieldFactory.create(
+        subscription=subscription, job=None, name="number", output_type=OutputType.NUMERIC
+    )
+    SubscribedItemFactory.create(
+        subscription=subscription,
+        report=ReportFactory.create(language=subscription.language),
+        extraction_results={str(text.pk): None, str(number.pk): None},
+    )
+    client.force_login(subscription.owner)
+
+    (row,) = _read_items(client.get(reverse("subscription_inbox_download", args=[subscription.pk])))
+
+    assert (row["text"].value, row["text"].number_format) == (None, "@")
+    assert (row["number"].value, row["number"].number_format) == (None, "General")
 
 
 @pytest.mark.django_db
