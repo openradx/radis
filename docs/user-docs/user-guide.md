@@ -94,7 +94,7 @@ Collections allow you to organize reports for easy access:
 1. Go to the "Collections" section to view your collections
 2. Click "Add new collection" to create a new collection
 3. Add reports to collections by clicking the collection button on report panels. The same dialog removes a report from a collection again and preselects the collection you used last
-4. View collection contents by clicking on the collection name. A collection page has buttons to rename, export (as an Excel spreadsheet with the report metadata and text), or delete the collection
+4. View collection contents by clicking on the collection name. A collection page has buttons to rename, export (as an [Excel file](#excel-files) with the report metadata and text), or delete the collection
 
 Collections are useful for:
 
@@ -134,7 +134,7 @@ The subscription list shows how many reports each subscription has collected, wi
 
 - Each matched report is shown with its header, a preview of the text, and — if you defined extraction fields — the extracted values
 - Sort by arrival or study date, and narrow the list with the filters on the side (Patient ID, Study Description, Study Date, Modalities)
-- Click "Download Extractions as CSV" to export the extracted values as a spreadsheet. Only reports with extracted values are included, so the file is empty for a subscription without extraction fields. Some texts get an additional single quote, see [CSV files](#csv-files)
+- Click "Download Extractions as Excel" to export the extracted values, see [Excel files](#excel-files). Only reports with extracted values are included, so the table is empty for a subscription without extraction fields
 - Opening the inbox marks its reports as seen
 
 Use the "Edit" and "Delete" buttons on the subscription page to change or remove a subscription. Changes apply to future refreshes only; reports already in the inbox stay there.
@@ -157,15 +157,17 @@ Extraction jobs let you pull structured data out of many reports at once. Creati
 Jobs of regular users start in the "Unverified" state and are queued once an administrator has verified them. On the job page you can follow the progress of the individual tasks and, once results come in:
 
 - Click **View Results** to browse the extracted values in a table with one column per field. When a report does not contain the information for a field, the cell stays empty; the AI is instructed not to guess a value
-- Click **Download CSV** to export the table (empty cells stay empty). Some texts get an additional single quote, see [CSV files](#csv-files)
+- Click **Download Excel** to export the table (empty cells stay empty), see [Excel files](#excel-files)
 - Use the control panel to cancel a running job, resume a canceled one, retry failed tasks, or delete the job. Administrators additionally see buttons to verify a job and to restart it entirely
 - Click a task to see its reports and the extracted values per report
 
 The "Extractions" menu item opens the wizard directly; click "Previous Jobs" in step 2 of the wizard (or "Job List" on a job page) to see all your jobs. Administrators can lock the Extractions section temporarily, e.g. during maintenance; you then see a notice instead of the wizard.
 
-#### CSV files
+#### Excel files
 
-The CSV files of extraction jobs and subscription inboxes are comma-separated. A value or field name that a spreadsheet program could take for a formula gets a single quote `'` as prefix. That is text that starts with `=`, `+`, `-` or `@`, also after leading whitespace, or with a tab or a carriage return. Negative numbers get the quote, too (`-5` becomes `'-5`). The quote is also inserted inside a text when one of `=`, `+`, `-` or `@` follows a semicolon, a tab or a line break, also with spaces or double quotes in between, because spreadsheet programs with another list separator than the comma start a new cell there (e.g. `L5/S1;+KM` becomes `L5/S1;'+KM`). Take this into account when you process the file with a script.
+The Excel files of collections, extraction jobs and subscription inboxes contain text unchanged, apart from the few exceptions below, so identifiers keep their leading zeros, and a text like `=1+1` is not taken for a formula. Text cells have the Excel format "Text", so what you type into them stays text, too, also a formula. Numbers can be used in calculations, except whole numbers with more than 15 digits, which Excel can't represent exactly and which are stored as text. The values of an array field are in one cell, separated by semicolons. Study dates are in the time zone of the server.
+
+Excel can't hold more than 32,767 characters in a cell, no control characters other than tabs and line breaks, and no invalid Unicode characters (e.g. U+FFFE). A longer text is shortened, with a remark at its end, and characters that are not allowed are replaced by `�`. If there are such cells, the additional sheet **Notes** lists them. Line breaks with a carriage return (CRLF or CR, e.g. from Windows) are stored as simple ones (LF), without a note.
 
 ### 7. Chats (AI Assistant)
 

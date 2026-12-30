@@ -1,16 +1,20 @@
-import csv
-import io
 import re
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
+from typing import Any
 
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
+from django.contrib.messages import get_messages
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
+from openpyxl import load_workbook
+from pytest_mock import MockerFixture
 
 from radis.extractions.factories import OutputFieldFactory
+from radis.extractions.models import OutputType
 from radis.reports.factories import LanguageFactory, ReportFactory
 from radis.reports.models import Modality, Report
 from radis.subscriptions.factories import (
@@ -19,7 +23,6 @@ from radis.subscriptions.factories import (
     SubscriptionFactory,
 )
 from radis.subscriptions.models import SubscribedItem, Subscription
-from radis.subscriptions.utils.csv_export import iter_subscribed_item_rows
 
 
 def create_test_subscription(owner=None, group=None, name=None):
@@ -37,6 +40,12 @@ def create_test_subscription(owner=None, group=None, name=None):
     if name:
         kwargs["name"] = name
     return SubscriptionFactory.create(**kwargs)
+
+
+def _read_items(response) -> list[dict[str, Any]]:
+    header, *rows = load_workbook(BytesIO(response.content))["Extractions"].iter_rows()
+    names = [str(cell.value) for cell in header]
+    return [dict(zip(names, row, strict=True)) for row in rows]
 
 
 @pytest.mark.django_db
@@ -749,68 +758,108 @@ def test_subscription_inbox_download_view(client: Client):
     client.force_login(user)
     response = client.get(f"/subscriptions/{subscription.pk}/inbox/download/")
     assert response.status_code == 200
-    assert response["Content-Type"].startswith("text/csv")
-
-    chunks: list[bytes] = []
-    for chunk in response.streaming_content:  # type: ignore[attr-defined]
-        chunks.append(chunk if isinstance(chunk, bytes) else chunk.encode("utf-8"))
-    csv_text = b"".join(chunks).decode().lstrip("\ufeff")
-    lines = csv_text.strip().splitlines()
-    assert lines[0].startswith("subscribed_item_id,report_id,patient_id,study_date")
-    assert lines[0].strip().endswith("finding")
-    assert "pneumothorax" in lines[1]
+    assert response["Content-Type"].endswith("spreadsheetml.sheet")
+    assert response["Content-Disposition"].endswith('.xlsx"')
+    (row,) = _read_items(response)
+    assert row["study_description"].value == "CT Thorax"
+    assert row["finding"].value == "pneumothorax"
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "modalities, expected", [(["PT", "CT"], "CT,PT"), (["=1+1", "CT"], "'=1+1,CT"), ([], "")]
-)
-def test_subscription_inbox_rows_contain_modalities_as_text(modalities, expected):
+def test_subscription_inbox_download_keeps_text_numbers_and_dates(client: Client, settings):
+    settings.TIME_ZONE = "Europe/Berlin"
     subscription = create_test_subscription()
-    report = ReportFactory.create(language=subscription.language, modalities=modalities)
-    SubscribedItemFactory.create(subscription=subscription, report=report)
-
-    header, row = iter_subscribed_item_rows(subscription, SubscribedItem.objects.all())
-
-    assert row[header.index("modalities")] == expected
-
-
-@pytest.mark.django_db
-def test_subscription_inbox_download_has_no_formula_for_other_separators(client: Client):
-    subscription = create_test_subscription()
-    field = OutputFieldFactory.create(subscription=subscription, job=None, name="size;=1+1")
+    size = OutputFieldFactory.create(subscription=subscription, job=None, name="=1+1")
+    change = OutputFieldFactory.create(subscription=subscription, job=None, name="change")
+    codes = OutputFieldFactory.create(subscription=subscription, job=None, name="codes")
     report = ReportFactory.create(
         language=subscription.language,
-        patient_id="1;=1+1",
-        study_description='CT Thorax; "=1+1"',
-        modalities=["CT;=1+1"],
+        patient_id="0012345",
+        study_description="=1+1",
+        study_datetime=datetime(2024, 6, 30, 22, 30, tzinfo=UTC),
+        modalities=["PT", "CT"],
     )
     item = SubscribedItemFactory.create(
         subscription=subscription,
         report=report,
-        extraction_results={str(field.pk): "5 mm\r\n=1+1"},
+        extraction_results={str(size.pk): "-1", str(change.pk): -5, str(codes.pk): ["a", "b"]},
+    )
+    client.force_login(subscription.owner)
+
+    (row,) = _read_items(client.get(reverse("subscription_inbox_download", args=[subscription.pk])))
+
+    assert {name: (cell.data_type, cell.value) for name, cell in row.items()} == {
+        "subscribed_item_id": ("n", item.pk),
+        "report_id": ("n", report.pk),
+        "patient_id": ("s", "0012345"),
+        "study_date": ("d", datetime(2024, 7, 1)),
+        "study_description": ("s", "=1+1"),
+        "modalities": ("s", "CT,PT"),
+        "=1+1": ("s", "-1"),
+        "change": ("n", -5),
+        "codes": ("s", "a; b"),
+    }
+
+
+@pytest.mark.django_db
+def test_subscription_inbox_download_formats_missing_text_as_text(client: Client):
+    subscription = create_test_subscription()
+    text = OutputFieldFactory.create(
+        subscription=subscription, job=None, name="text", output_type=OutputType.TEXT
+    )
+    number = OutputFieldFactory.create(
+        subscription=subscription, job=None, name="number", output_type=OutputType.NUMERIC
+    )
+    SubscribedItemFactory.create(
+        subscription=subscription,
+        report=ReportFactory.create(language=subscription.language),
+        extraction_results={str(text.pk): None, str(number.pk): None},
+    )
+    client.force_login(subscription.owner)
+
+    (row,) = _read_items(client.get(reverse("subscription_inbox_download", args=[subscription.pk])))
+
+    assert (row["text"].value, row["text"].number_format) == (None, "@")
+    assert (row["number"].value, row["number"].number_format) == (None, "General")
+
+
+@pytest.mark.django_db
+def test_subscription_inbox_download_applies_filters(client: Client):
+    subscription = create_test_subscription()
+    field = OutputFieldFactory.create(subscription=subscription, job=None, name="finding")
+    for patient_id in ("0012345", "67890"):
+        SubscribedItemFactory.create(
+            subscription=subscription,
+            report=ReportFactory.create(language=subscription.language, patient_id=patient_id),
+            extraction_results={str(field.pk): "x"},
+        )
+    client.force_login(subscription.owner)
+
+    url = reverse("subscription_inbox_download", args=[subscription.pk])
+    rows = _read_items(client.get(url, {"patient_id": "0012345"}))
+
+    assert [row["patient_id"].value for row in rows] == ["0012345"]
+
+
+@pytest.mark.django_db
+def test_subscription_inbox_download_with_too_many_rows_shows_error(
+    client: Client, mocker: MockerFixture
+):
+    mocker.patch("radis.core.utils.excel_export.MAX_ROWS", 1)
+    subscription = create_test_subscription()
+    SubscribedItemFactory.create(
+        subscription=subscription,
+        report=ReportFactory.create(language=subscription.language),
+        extraction_results={"1": "x"},
     )
     client.force_login(subscription.owner)
 
     response = client.get(reverse("subscription_inbox_download", args=[subscription.pk]))
 
-    body = response.getvalue().decode("utf-8-sig")  # type: ignore[attr-defined]
-    for delimiter in (",", ";", "\t"):
-        rows = csv.reader(io.StringIO(body, newline=""), delimiter=delimiter)
-        cells = [cell for row in rows for cell in row]
-        assert not [cell for cell in cells if cell.lstrip(' "').startswith(("=", "+", "-", "@"))]
-
-    header, row = csv.reader(io.StringIO(body, newline=""))
-    assert header[-1] == "size;'=1+1"
-    assert row == [
-        str(item.pk),
-        str(report.pk),
-        "1;'=1+1",
-        report.study_datetime.strftime("%Y-%m-%d"),
-        'CT Thorax;\' "=1+1"',
-        "CT;'=1+1",
-        "5 mm\r\n'=1+1",
-    ]
+    assert response.status_code == 302
+    assert response["Location"] == reverse("subscription_inbox", args=[subscription.pk])
+    (message,) = get_messages(response.wsgi_request)
+    assert "can't be downloaded" in str(message)
 
 
 @pytest.mark.django_db
@@ -903,11 +952,6 @@ def test_subscription_inbox_download_leaves_out_withdrawn_reports(client: Client
     client.force_login(user)
     response = client.get(f"/subscriptions/{subscription.pk}/inbox/download/")
 
-    csv_text = b"".join(
-        chunk if isinstance(chunk, bytes) else chunk.encode("utf-8")
-        for chunk in response.streaming_content  # type: ignore[attr-defined]
-    ).decode()
-    assert "LIVE-PATIENT" in csv_text
-    assert "effusion" in csv_text
-    assert "GONE-PATIENT" not in csv_text
-    assert "fracture" not in csv_text
+    (row,) = _read_items(response)
+    assert row["patient_id"].value == "LIVE-PATIENT"
+    assert row["finding"].value == "effusion"

@@ -2,9 +2,12 @@ import re
 
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
+from django.contrib.messages import get_messages
 from django.test import Client
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
+from pytest_mock import MockerFixture
 
 from radis.collections.factories import CollectionFactory
 from radis.reports.factories import LanguageFactory, ReportFactory
@@ -149,6 +152,32 @@ def test_collection_export_view(client: Client):
     assert response.status_code == 200
     expected_content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     assert response["Content-Type"] == expected_content_type
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("is_owner", [True, False])
+def test_collection_export_with_too_many_rows_shows_error(
+    client: Client, mocker: MockerFixture, is_owner: bool
+):
+    mocker.patch("radis.core.utils.excel_export.MAX_ROWS", 1)
+    staff = UserFactory.create(is_active=True, is_staff=True)
+    collection = CollectionFactory.create(owner=staff if is_owner else UserFactory.create())
+    collection.reports.add(create_test_report())
+    client.force_login(staff)
+
+    response = client.get(reverse("collection_export", args=[collection.pk]), follow=True)
+
+    # The page after the redirect must be one that staff can open
+    assert response.status_code == 200
+    expected_url = (
+        reverse("collection_detail", args=[collection.pk])
+        if is_owner
+        else reverse("collection_list")
+    )
+    assert response.redirect_chain == [(expected_url, 302)]
+    (message,) = get_messages(response.wsgi_request)
+    assert "can't be exported" in str(message)
+    assert escape(str(message)) in response.content.decode()
 
 
 @pytest.mark.django_db
