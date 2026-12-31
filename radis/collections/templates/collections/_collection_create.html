@@ -1,8 +1,7 @@
-{% load crispy from crispy_forms_tags %}
 <c-dialog title="Create new collection" static>
     <form hx-post="{% url 'collection_create' %}">
         {% csrf_token %}
-        {{ form|crispy }}
+        <c-form-fields :form="form" />
         <div class="d-flex gap-2">
             <button type="submit" class="btn btn-primary">Create</button>
             <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>

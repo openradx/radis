@@ -1,13 +1,19 @@
-{% load crispy_field from crispy_forms_field %}
 {% load bootstrap_icon from common_extras %}
-{% if mode_field %}
+{% if form.mode %}
     {# The inactive mode's row is hidden and disabled: it keeps its value but is never submitted. #}
     <div x-data="QueryInput()" class="d-flex align-items-start gap-2">
-        {% crispy_field mode_field "class" "form-select w-auto" "x-model.fill" "mode" "aria-label" "Search mode" %}
+        <c-form-control :field="form.mode"
+                        class="w-auto"
+                        x-model.fill="mode"
+                        aria-label="Search mode" />
         <div class="flex-grow-1">
             {# Not cloaked: the server-rendered default, so the page still searches without JavaScript. #}
             <div class="input-group" x-show="mode !== 'semantic'">
-                {% crispy_field query_field "class" "form-control" ":disabled" "mode === 'semantic'" "aria-label" "Search terms" %}
+                <c-form-control :field="form.query"
+                                ::disabled="mode === 'semantic'"
+                                placeholder="Input your search terms"
+                                autocomplete="off"
+                                aria-label="Search terms" />
                 <button type="button"
                         class="btn bg-transparent"
                         aria-label="Clear search terms"
@@ -21,16 +27,17 @@
                         class="btn btn-primary"
                         aria-label="Search">{% bootstrap_icon "search" 20 %}</button>
             </div>
-            {% if description_field %}
-                {% include "search/form_elements/description_input.html" %}
-            {% endif %}
-            {% if notice %}<div class="form-text text-danger">{{ notice }}</div>{% endif %}
+            {% include "search/form_elements/description_input.html" %}
+            {% if form.semantic_notice %}<div class="form-text text-danger">{{ form.semantic_notice }}</div>{% endif %}
         </div>
     </div>
 {% else %}
     <div x-data="QueryInput()" class="input-group">
         <span class="input-group-text">Search</span>
-        {% crispy_field query_field "class" "form-control" "aria-label" "Search terms" %}
+        <c-form-control :field="form.query"
+                        placeholder="Input your search terms"
+                        autocomplete="off"
+                        aria-label="Search terms" />
         <button type="button"
                 class="btn bg-transparent"
                 aria-label="Clear search terms"

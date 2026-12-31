@@ -53,6 +53,7 @@ class AnalysisJobListView(LoginRequiredMixin, SingleTableMixin, PageSizeSelectMi
     model: type[AnalysisJob]
     table_class: type[Table]
     filterset_class: type[FilterSet]
+    strict = False
     template_name: str
     request: AuthenticatedHttpRequest
 
@@ -104,6 +105,7 @@ class AnalysisJobDetailView(
 ):
     table_class: type[Table]
     filterset_class: type[FilterSet]
+    strict = False
     model: type[AnalysisJob]
     context_object_name: str
     template_name: str

@@ -1,5 +1,4 @@
 {% extends "chats/chats_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load markdownify %}
 {% load bootstrap_icon from common_extras %}
 {% block heading %}
@@ -68,7 +67,24 @@
                   hx-swap="outerHTML"
                   hx-indicator="#loader"
                   hx-disabled-elt="textarea, button">
-                {% crispy form %}
+                {% csrf_token %}
+                <c-form-errors :form="form" />
+                {% for field in form.hidden_fields %}{{ field }}{% endfor %}
+                <c-form-field :field="form.prompt"
+                              :show-label="False"
+                              rows="1"
+                              x-data
+                              x-grow
+                              x-prompt
+                              placeholder="{% if form.initial.report_id %}Ask a question about this report...{% else %}Type a message...{% endif %}">
+                    <c-slot name="append">
+                        <button type="submit"
+                                name="send"
+                                value="true"
+                                class="btn btn-outline-primary"
+                                aria-label="Send">{% bootstrap_icon "send-fill" %}</button>
+                    </c-slot>
+                </c-form-field>
             </form>
         </div>
     {% endpartialdef content %}

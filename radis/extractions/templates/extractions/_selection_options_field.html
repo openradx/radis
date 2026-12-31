@@ -3,8 +3,10 @@
      x-data="SelectionOptions($el)"
      x-effect="syncState()"
      data-selection-wrapper="true">
-    {{ form.selection_options }}
-    {{ form.is_array }}
+    <c-form-control :field="form.selection_options"
+                    data-selection-input="true"
+                    data-max-selection-options="{{ form.max_selection_options }}" />
+    <c-form-control :field="form.is_array" data-array-input="true" />
     <div class="d-flex align-items-center flex-wrap selection-options-controls">
         <div class="d-flex align-items-center gap-2 flex-wrap selection-options-actions">
             <button type="button"

@@ -1,0 +1,25 @@
+<c-vars :form="None" />
+{# Without the errors of the hidden fields, as the selection options show theirs themselves #}
+{% if form.non_field_errors %}
+    <div class="alert alert-danger" role="alert">
+        {% for error in form.non_field_errors %}<div>{{ error }}</div>{% endfor %}
+    </div>
+{% endif %}
+{{ form.id }}
+<div class="row g-3 align-items-start">
+    <div class="col-md-7 col-12">
+        <c-form-field :field="form.name" />
+    </div>
+    <div class="col-md-4 col-10">
+        <c-form-field :field="form.output_type" />
+    </div>
+    <div class="col-md-1 col-2 d-flex align-items-center justify-content-end array-toggle-field">
+        <button type="button"
+                class="btn btn-outline-secondary btn-sm array-toggle-btn form-array-toggle"
+                data-array-toggle="true"
+                aria-pressed="false"
+                title="Toggle array output">[ ]</button>
+    </div>
+</div>
+<c-form-field :field="form.description" />
+<div class="selection-options-wrapper">{% include "extractions/_selection_options_field.html" %}</div>

@@ -10,6 +10,7 @@ we can assert the assembled message history reaches the model. Each call returns
 a fresh awaitable (the view calls ``chat()`` more than once per request).
 """
 
+import re
 from html import unescape
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -73,12 +74,19 @@ def assert_form_replaces_itself(content: str) -> None:
     assert content.count('hx-swap="outerHTML"') == 1
 
 
+def assert_prompt_grows_and_submits_on_enter(content: str) -> None:
+    """The Alpine directives of the prompt, see core.js, only work inside of an x-data."""
+    [textarea] = re.findall(r"<textarea[^>]*>", content)
+    assert {"x-data", "x-grow", "x-prompt", 'rows="1"'} <= set(textarea.rstrip(">").split())
+
+
 def assert_is_chat_partial(content: str) -> None:
     """The HTMX response holds the out-of-band heading and the form, not a whole page."""
     assert "<html" not in content
     assert content.count('<div id="chat-heading" hx-swap-oob="true">') == 1
     assert content.count('<div id="chat-with-form">') == 1
     assert_form_replaces_itself(content)
+    assert_prompt_grows_and_submits_on_enter(content)
 
 
 def assert_is_chat_page(content: str) -> None:
@@ -86,6 +94,7 @@ def assert_is_chat_page(content: str) -> None:
     assert content.count('<div id="chat-heading"') == 1
     assert content.count('<div id="chat-with-form">') == 1
     assert_form_replaces_itself(content)
+    assert_prompt_grows_and_submits_on_enter(content)
 
 
 async def _login(user) -> AsyncClient:

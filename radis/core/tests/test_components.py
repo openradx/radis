@@ -11,11 +11,12 @@ from adit_radis_shared.common.utils.testing_helpers import add_user_to_group
 from django import forms
 from django.contrib.auth.models import AnonymousUser
 from django.template import engines
-from django.template.loader import render_to_string
 from django.test import RequestFactory
 from django.urls import reverse
 from django_cotton.compiler_regex import CottonCompiler
 
+from radis.core.form_fields import create_age_range_fields
+from radis.extractions.forms import OutputFieldFormSet
 from radis.extractions.models import OutputField, OutputType
 from radis.reports.factories import LanguageFactory, ReportFactory
 
@@ -162,14 +163,13 @@ def test_output_field_list_leaves_out_unused_rows(render: Render):
     assert "Selections" not in html
 
 
-def test_formset_template_passes_its_context_to_the_component():
+def test_formset_renders_its_forms_and_the_template_for_new_ones(render: Render):
     class NameForm(forms.Form):
         name = forms.CharField()
 
-    formset = forms.formset_factory(NameForm, extra=1)()
-    html = render_to_string(
-        "core/_formset.html",
-        {"formset": formset, "legend": "Names", "add_form_label": "Add Name"},
+    html = render(
+        "<c-formset :formset='formset' legend='Names' add-form-label='Add Name' />",
+        formset=forms.formset_factory(NameForm, extra=1)(),
     )
 
     assert "<legend>Names</legend>" in html
@@ -177,3 +177,60 @@ def test_formset_template_passes_its_context_to_the_component():
     assert {"form-TOTAL_FORMS", "form-0-name", "form-__prefix__-name"} <= {
         field.get("name") for field in find_all(html, "input")
     }
+
+
+def test_formset_shows_the_fields_and_errors_of_an_output_field(render: Render):
+    data = {
+        "fields-TOTAL_FORMS": "1",
+        "fields-INITIAL_FORMS": "0",
+        "fields-0-name": "size",
+        "fields-0-output_type": OutputType.SELECTION,
+    }
+    formset = OutputFieldFormSet(data, prefix="fields")
+    assert not formset.is_valid()
+
+    html = render(
+        "<c-formset :formset='formset' form-component='output-field-form' />", formset=formset
+    )
+
+    names = [f.get("name") for tag in ("input", "select", "textarea") for f in find_all(html, tag)]
+    for prefix in ("fields-0", "fields-__prefix__"):
+        for name in ("id", "name", "output_type", "description", "selection_options", "is_array"):
+            assert names.count(f"{prefix}-{name}") == 1
+    for errors in formset.forms[0].errors.values():
+        assert html.count(str(errors[0])) == 1
+
+
+def test_output_field_form_marks_the_inputs_for_its_script(render: Render, settings):
+    """extractions.js finds the hidden inputs of a field, also of a new one, by these attributes."""
+    settings.EXTRACTION_MAX_SELECTION_OPTIONS = 3
+
+    html = render(
+        "<c-formset :formset='formset' form-component='output-field-form' />",
+        formset=OutputFieldFormSet(prefix="fields"),
+    )
+
+    inputs = {field.get("name"): field for field in find_all(html, "input")}
+    for prefix in ("fields-0", "fields-__prefix__"):
+        options = inputs[f"{prefix}-selection_options"]
+        assert (options["type"], options["data-selection-input"]) == ("hidden", "true")
+        assert options["data-max-selection-options"] == "3"
+        assert inputs[f"{prefix}-is_array"]["data-array-input"] == "true"
+
+
+@pytest.mark.parametrize("show_errors", [True, False])
+def test_range_slider_shows_its_errors_unless_the_page_does(render: Render, show_errors: bool):
+    class AgeForm(forms.Form):
+        age_from, age_till = create_age_range_fields()
+
+    html = render(
+        "<c-range-slider legend='Age' :from-field='form.age_from' :till-field='form.age_till'"
+        " :show-errors='show_errors' />",
+        form=AgeForm({"age_from": "-1", "age_till": "abc"}),
+        show_errors=show_errors,
+    )
+
+    for message in ("Ensure this value is greater than or equal to 0.", "Enter a whole number."):
+        assert (message in html) is show_errors
+    [age_from, age_till] = find_all(html, "input")
+    assert (age_from["x-ref"], age_till["x-ref"]) == ("fromInput", "tillInput")
