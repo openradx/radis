@@ -1,5 +1,4 @@
 {% extends "subscriptions/subscription_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load static %}
 {% block title %}
     Create Subscription
@@ -9,7 +8,10 @@
 {% endblock heading %}
 {% block content %}
     <form action="{% url 'subscription_create' %}" method="post">
-        {% crispy form %}
+        {% csrf_token %}
+        <c-subscription-form :form="form"
+                             :filter-formset="filter_formset"
+                             :output-formset="output_formset" />
         <div class="d-flex gap-2">
             <a href="{% url 'subscription_list' %}" class="btn btn-secondary">Cancel</a>
             <button type="submit" class="btn btn-primary">Create Subscription</button>

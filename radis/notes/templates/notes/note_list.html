@@ -1,5 +1,4 @@
 {% extends "notes/notes_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% block title %}
     Notes
 {% endblock title %}
@@ -7,7 +6,20 @@
     <c-page-heading title="Notes" />
 {% endblock heading %}
 {% block content %}
-    {% crispy filter.form %}
+    <form method="get">
+        <div class="row">
+            <div class="col-md-6">
+                <c-form-field :field="filter.form.search"
+                              :show-label="False"
+                              placeholder="Search notes"
+                              aria-label="Search notes">
+                    <c-slot name="append">
+                        <button type="submit" class="btn btn-secondary btn-sm">Search</button>
+                    </c-slot>
+                </c-form-field>
+            </div>
+        </div>
+    </form>
     <div x-data="NoteList()">
         {% for note in notes %}
             {% include "notes/_note_list_item.html" %}

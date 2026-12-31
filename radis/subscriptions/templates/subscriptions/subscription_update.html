@@ -1,6 +1,5 @@
 {% extends "subscriptions/subscription_layout.html" %}
 {% load static %}
-{% load crispy from crispy_forms_tags %}
 {% block title %}
     Update Subscription
 {% endblock title %}
@@ -10,7 +9,9 @@
 {% block content %}
     <form action="{% url 'subscription_update' object.id %}" method="post">
         {% csrf_token %}
-        {% crispy form %}
+        <c-subscription-form :form="form"
+                             :filter-formset="filter_formset"
+                             :output-formset="output_formset" />
         <div class="d-flex gap-2">
             <a href="{% url 'subscription_detail' object.id %}"
                class="btn btn-secondary">Cancel</a>

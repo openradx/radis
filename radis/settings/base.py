@@ -76,9 +76,6 @@ INSTALLED_APPS = [
     "revproxy",
     "loginas",
     "django_cotton.apps.SimpleAppConfig",
-    "block_fragments.apps.SimpleAppConfig",
-    "crispy_forms",
-    "crispy_bootstrap5",
     "django_htmx",
     "django_tables2",
     "formtools",
@@ -125,16 +122,11 @@ TEMPLATES = [
         "OPTIONS": {
             "loaders": [
                 (
-                    "block_fragments.loader.Loader",
+                    "django.template.loaders.cached.Loader",
                     [
-                        (
-                            "django.template.loaders.cached.Loader",
-                            [
-                                "django_cotton.cotton_loader.Loader",
-                                "django.template.loaders.filesystem.Loader",
-                                "django.template.loaders.app_directories.Loader",
-                            ],
-                        )
+                        "django_cotton.cotton_loader.Loader",
+                        "django.template.loaders.filesystem.Loader",
+                        "django.template.loaders.app_directories.Loader",
                     ],
                 )
             ],
@@ -316,10 +308,6 @@ STATIC_URL = "/static/"
 
 # Additional (project wide) static files
 STATICFILES_DIRS = (BASE_PATH / "radis" / "static",)
-
-# For crispy forms
-CRISPY_ALLOWED_TEMPLATE_PACKS = "bootstrap5"
-CRISPY_TEMPLATE_PACK = "bootstrap5"
 
 # django-templates2
 DJANGO_TABLES2_TEMPLATE = "common/_django_tables2.html"
@@ -757,6 +745,14 @@ Extraction Fields:
 $fields
 
 Generate the search query:"""
+
+# The URL schemes a report's PACS link may have to be offered as a link. Custom schemes
+# that open a locally installed PACS viewer are added with PACS_LINK_EXTRA_SCHEMES.
+PACS_LINK_SCHEMES = {"http", "https"} | {
+    scheme.strip().split(":")[0].lower()
+    for scheme in env.list("PACS_LINK_EXTRA_SCHEMES", default=[])
+    if scheme.strip()
+}
 
 # The maximum number of reports one extraction job may cover. The wizard refuses a
 # search matching more, and preparing the job checks again.

@@ -3,23 +3,27 @@ from datetime import date
 from html import unescape
 
 import pytest
-from crispy_forms.layout import Field, Layout
-from crispy_forms.utils import render_crispy_form
+from adit_radis_shared.accounts.factories import UserFactory
 from django.template.loader import render_to_string
+from django.test import RequestFactory
 
 from radis.labels.factories import LabelFactory
 from radis.reports.factories import LanguageFactory, ModalityFactory
 from radis.search.forms import SearchForm
-from radis.search.layouts import QueryInput
 
 
-def get_layout_field_names(layout: Layout) -> list[str]:
-    """Extract field names from top-level Field objects in a crispy Layout."""
-    names: list[str] = []
-    for item in layout.fields:
-        if isinstance(item, Field):
-            names.extend(str(f) for f in item.fields)
-    return names
+def _page_html(form: SearchForm) -> str:
+    request = RequestFactory().get("/search/")
+    request.user = UserFactory.build()
+    return render_to_string("search/search.html", {"form": form}, request)
+
+
+def _query_html(form: SearchForm) -> str:
+    return render_to_string("search/form_elements/query_input.html", {"form": form})
+
+
+def _field_names(html: str) -> list[str]:
+    return re.findall(r'\bname="([^"]+)"', html)
 
 
 @pytest.mark.django_db
@@ -53,15 +57,10 @@ def test_labels_field_is_optional() -> None:
 
 
 @pytest.mark.django_db
-def test_labels_field_in_layout_when_active_labels_exist() -> None:
-    """The labels field is rendered in the filters layout when active labels exist."""
+def test_labels_field_is_shown_when_active_labels_exist() -> None:
     LabelFactory.create(name="edema", active=True)
 
-    form = SearchForm()
-    assert form.filters_helper.layout is not None
-    field_names = get_layout_field_names(form.filters_helper.layout)
-
-    assert "labels" in field_names
+    assert "labels" in _field_names(_page_html(SearchForm()))
 
 
 @pytest.mark.django_db
@@ -81,26 +80,14 @@ def test_language_field_offers_all_and_is_the_default() -> None:
 
 
 @pytest.mark.django_db
-def test_labels_field_absent_from_layout_when_no_active_labels() -> None:
+def test_labels_field_is_not_shown_without_active_labels() -> None:
     """With no active labels, the labels field is omitted so no empty listbox renders."""
     LabelFactory.create(name="legacy", active=False)
 
     form = SearchForm()
-    assert form.filters_helper.layout is not None
-    field_names = get_layout_field_names(form.filters_helper.layout)
 
-    assert "labels" not in field_names
+    assert "labels" not in _field_names(_page_html(form))
     assert form.fields["labels"].choices == []  # type: ignore
-
-
-def _query_layout_names(form: SearchForm) -> list[str]:
-    assert form.query_helper.layout is not None
-    names: list[str] = []
-    for item in form.query_helper.layout.fields:
-        if isinstance(item, QueryInput):
-            names.append(item.query_field)
-            names.extend(f for f in (item.mode_field, item.description_field) if f)
-    return names
 
 
 @pytest.mark.django_db
@@ -108,8 +95,8 @@ def test_semantic_fields_exist_only_with_the_capability() -> None:
     with_capability = SearchForm(semantic=True)
     without = SearchForm()
     assert set(with_capability.fields) - set(without.fields) == {"mode", "description"}
-    assert _query_layout_names(with_capability) == ["query", "mode", "description"]
-    assert _query_layout_names(without) == ["query"]
+    assert _field_names(_query_html(with_capability)) == ["mode", "query", "description"]
+    assert _field_names(_query_html(without)) == ["query"]
 
 
 @pytest.mark.django_db
@@ -222,7 +209,7 @@ def test_semantic_mode_follows_the_mode_field_and_the_capability() -> None:
 
 def _row_html(form: SearchForm) -> str:
     """The rendered query row with whitespace collapsed, so assertions ignore indentation."""
-    return " ".join(render_crispy_form(form, form.query_helper).split())
+    return " ".join(_query_html(form).split())
 
 
 @pytest.mark.django_db
@@ -283,22 +270,25 @@ def test_the_semantic_option_is_enabled_without_a_wait() -> None:
 @pytest.mark.django_db
 def test_the_filters_are_the_same_in_both_modes() -> None:
     def names(form: SearchForm) -> list[str]:
-        return re.findall(r'\bname="([^"]+)"', render_crispy_form(form, form.filters_helper))
+        html = _page_html(form)
+        return _field_names(html[html.index('id="filters"') :])
 
-    assert names(SearchForm(semantic=True)) == names(SearchForm())
+    names_with_capability = names(SearchForm(semantic=True))
+    assert "patient_sex" in names_with_capability
+    assert names_with_capability == names(SearchForm())
 
 
+@pytest.mark.django_db
 def test_description_partial_escapes_its_value() -> None:
-    html = render_to_string(
-        "search/form_elements/description_input.html", {"value": "a </textarea><b>"}
-    )
+    form = SearchForm({"description": "a </textarea><b>"}, semantic=True)
+    html = render_to_string("search/form_elements/description_input.html", {"form": form})
     assert ">a &lt;/textarea&gt;&lt;b&gt;</textarea>" in html
 
 
 @pytest.mark.django_db
 def test_the_inputs_carry_the_limits_the_form_validates() -> None:
     form = SearchForm(semantic=True)
-    html = render_crispy_form(form, form.query_helper)
+    html = _query_html(form)
     query = re.search(r'<input\b[^>]*\bname="query"[^>]*>', html)
     description = re.search(r'<textarea\b[^>]*\bname="description"[^>]*>', html)
     assert query and 'maxlength="200"' in query.group(0)
@@ -310,10 +300,7 @@ def test_only_the_semantic_controls_are_cloaked_until_alpine_starts() -> None:
     """The description row would flash before Alpine has read the mode without x-cloak.
     The keyword row is the server-rendered default and stays uncloaked, so the page still
     searches without JavaScript."""
-    form = SearchForm(semantic=True)
-    html = render_crispy_form(form, form.query_helper) + render_crispy_form(
-        form, form.filters_helper
-    )
+    html = _page_html(SearchForm(semantic=True))
     tags = [unescape(tag) for tag in re.findall(r"<[^>]*\bx-show=[^>]*>", html)]
     keyword_rows = [tag for tag in tags if "mode !== 'semantic'" in tag]
     semantic_only = [tag for tag in tags if "mode === 'semantic'" in tag]

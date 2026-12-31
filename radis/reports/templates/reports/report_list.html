@@ -1,5 +1,4 @@
 {% extends "reports/reports_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% block title %}
     Reports
 {% endblock title %}
@@ -34,7 +33,16 @@
                         <input type="hidden"
                                name="sort_by"
                                value="{{ request.GET.sort_by|default:'' }}">
-                        {% crispy filter.form %}
+                        <c-form-errors :form="filter.form" />
+                        <c-form-field :field="filter.form.patient_id" small />
+                        <c-form-field :field="filter.form.modalities" small />
+                        <c-form-field :field="filter.form.study_date_from" small />
+                        <c-form-field :field="filter.form.study_date_till" small />
+                        <c-form-field :field="filter.form.study_description" small />
+                        <div class="d-flex justify-content-center gap-2">
+                            <button type="submit" class="btn btn-sm btn-primary">Submit</button>
+                            <a href="{% url 'report_list' %}" class="btn btn-sm btn-secondary">Reset</a>
+                        </div>
                     </div>
                 </div>
             </form>

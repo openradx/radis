@@ -1,8 +1,13 @@
+from datetime import datetime, time, timedelta
+from io import BytesIO
+
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from django.contrib.auth.models import Permission
 from django.test import Client, override_settings
 from django.utils import timezone
+from openpyxl import load_workbook
+from pytest_django.asserts import assertContains
 
 from radis.core.models import AnalysisTask
 from radis.extractions.factories import (
@@ -11,7 +16,7 @@ from radis.extractions.factories import (
     ExtractionTaskFactory,
     OutputFieldFactory,
 )
-from radis.extractions.models import ExtractionJob, OutputType
+from radis.extractions.models import ExtractionInstance, ExtractionJob, OutputType
 from radis.reports.factories import LanguageFactory, ModalityFactory, ReportFactory
 from radis.reports.models import Report
 
@@ -36,15 +41,21 @@ def _hide_toolbar(_request):
     return False
 
 
-def _collect_csv(response) -> str:
-    chunks: list[bytes] = []
-    for chunk in response.streaming_content:
-        if isinstance(chunk, bytes):
-            chunks.append(chunk)
-        else:
-            chunks.append(chunk.encode("utf-8"))
-    csv_bytes = b"".join(chunks)
-    return csv_bytes.decode("utf-8-sig")
+EXPORT_COLUMNS = ("instance_id", "report_id", "document_id", "study_date", "is_processed")
+
+
+def _read_rows(response) -> list[tuple]:
+    sheet = load_workbook(BytesIO(response.content))["Results"]
+    return list(sheet.iter_rows(values_only=True))
+
+
+def _get_export_values(instance: ExtractionInstance) -> tuple:
+    """Return the values of all export columns before "is_processed"."""
+    report = instance.report
+    study_date = timezone.localdate(report.study_datetime)
+    # openpyxl reads a date cell as datetime
+    study_midnight = datetime.combine(study_date, time())
+    return (instance.pk, report.pk, report.document_id, study_midnight)
 
 
 @pytest.mark.django_db
@@ -53,6 +64,26 @@ def test_extraction_job_list_view(client: Client):
     client.force_login(user)
     response = client.get("/extractions/jobs/")
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("sort", ["created_at", "-created_at"])
+def test_extraction_job_list_view_sorts_by_creation_date(client: Client, sort: str):
+    user = UserFactory.create(is_active=True)
+    jobs = [create_test_extraction_job(owner=user) for _ in range(2)]
+    # The opposite order of the IDs, by which the table is sorted by default
+    now = timezone.now()
+    for age, job in enumerate(jobs):
+        ExtractionJob.objects.filter(pk=job.pk).update(created_at=now - timedelta(days=age))
+    client.force_login(user)
+
+    response = client.get("/extractions/jobs/", {"sort": sort})
+
+    table = response.context["table"]
+    assert [column.header for column in table.columns].count("Created At") == 1
+    assert "created" not in table.columns.names()
+    expected = jobs[::-1] if sort == "created_at" else jobs
+    assert [row.record.pk for row in table.rows] == [job.pk for job in expected]
 
 
 @pytest.mark.django_db
@@ -78,6 +109,20 @@ def test_extraction_job_detail_view(client: Client):
     client.force_login(user)
     response = client.get(f"/extractions/jobs/{job.pk}/")
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("path", ["/extractions/jobs/", "/extractions/jobs/{pk}/"])
+def test_extraction_lists_show_everything_with_an_invalid_filter(client: Client, path: str):
+    user = UserFactory.create(is_active=True)
+    job = create_test_extraction_job(owner=user)
+    create_test_extraction_task(job)
+    client.force_login(user)
+
+    response = client.get(path.format(pk=job.pk), {"status": "XX"})
+
+    assert len(response.context["table"].rows) == 1
+    assertContains(response, "Invalid filter, reset to default.")
 
 
 @pytest.mark.django_db
@@ -265,13 +310,13 @@ def test_extraction_result_download_view(client: Client):
     client.force_login(user)
     response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
-    assert response["Content-Type"].startswith("text/csv")
+    assert response["Content-Type"].endswith("spreadsheetml.sheet")
     assert f"extraction_job_{job.pk}" in response["Content-Disposition"]
 
-    csv_text = _collect_csv(response)
-    lines = [line.strip() for line in csv_text.strip().splitlines()]
-    assert lines[0] == "instance_id,report_id,is_processed,field_one,field_two,field_bool"
-    assert lines[1] == f"{instance.pk},{instance.report.pk},yes,value,42,no"
+    assert _read_rows(response) == [
+        (*EXPORT_COLUMNS, "field_one", "field_two", "field_bool"),
+        (*_get_export_values(instance), "yes", "value", 42, "no"),
+    ]
 
 
 @pytest.mark.django_db
@@ -326,9 +371,13 @@ def test_extraction_result_download_view_null_value_is_empty_cell(client: Client
     response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
 
-    lines = [line.strip() for line in _collect_csv(response).strip().splitlines()]
-    assert lines[0] == "instance_id,report_id,is_processed,laenge_mm,region,malignant"
-    assert lines[1] == f"{instance.pk},{instance.report.pk},yes,,zervikal,"
+    assert _read_rows(response)[1] == (
+        *_get_export_values(instance),
+        "yes",
+        None,
+        "zervikal",
+        None,
+    )
 
 
 @override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})
@@ -353,8 +402,7 @@ def test_extraction_result_download_view_no_instances(client: Client):
     response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
 
-    csv_text = _collect_csv(response)
-    assert csv_text.strip() == "instance_id,report_id,is_processed,field_one"
+    assert _read_rows(response) == [(*EXPORT_COLUMNS, "field_one")]
 
 
 @override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})
@@ -376,10 +424,10 @@ def test_extraction_result_download_view_no_output_fields(client: Client):
     response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
 
-    csv_text = _collect_csv(response)
-    lines = csv_text.strip().splitlines()
-    assert lines[0] == "instance_id,report_id,is_processed"
-    assert lines[1] == f"{instance.pk},{instance.report.pk},no"
+    assert _read_rows(response) == [
+        EXPORT_COLUMNS,
+        (*_get_export_values(instance), "no"),
+    ]
 
 
 @pytest.mark.django_db
@@ -592,38 +640,35 @@ def test_htmx_endpoints_redirect_anonymous_users(client: Client, url: str):
 
 @override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})
 @pytest.mark.django_db
-def test_extraction_result_download_escapes_spreadsheet_formulas(client: Client):
-    """Cells starting with =, +, -, @ are neutralized against CSV injection."""
+@pytest.mark.parametrize("enabled", [True, False])
+def test_search_step_generates_a_query_only_when_enabled(client: Client, settings, enabled: bool):
+    settings.ENABLE_AUTO_QUERY_GENERATION = enabled
     user = UserFactory.create(is_active=True)
-    job = create_test_extraction_job(owner=user)
+    group = GroupFactory.create()
+    user.groups.add(group)
+    user.active_group = group
+    user.save()
+    user.user_permissions.add(Permission.objects.get(codename="add_extractionjob"))
+    client.force_login(user)
 
-    OutputFieldFactory.create(job=job, name="finding")
-    OutputFieldFactory.create(job=job, name="note")
-
-    task = create_test_extraction_task(job=job)
-    language = LanguageFactory.create(code="en")
-    report = ReportFactory.create(language=language)
-    ExtractionInstanceFactory.create(
-        task=task,
-        report=report,
-        is_processed=True,
-        output={
-            "finding": '=HYPERLINK("http://evil")',
-            # Some importers trim leading whitespace before evaluating a cell,
-            # so a space-cloaked formula must be escaped as well.
-            "note": ' =HYPERLINK("http://evil2")',
+    response = client.post(
+        "/extractions/jobs/new/",
+        {
+            "extraction_job_wizard_view-current_step": "0",
+            "0-TOTAL_FORMS": "1",
+            "0-INITIAL_FORMS": "0",
+            "0-0-name": "size",
+            "0-0-description": "Size of the lesion",
+            "0-0-output_type": "N",
         },
     )
 
-    client.force_login(user)
-    response = client.get(f"/extractions/jobs/{job.pk}/results/download/")
     assert response.status_code == 200
-
-    csv_text = _collect_csv(response)
-    assert "'=HYPERLINK" in csv_text
-    assert ',"=HYPERLINK' not in csv_text
-    assert "' =HYPERLINK" in csv_text
-    assert '," =HYPERLINK' not in csv_text
+    html = response.content.decode()
+    assert 'name="1-query"' in html
+    assert ("generate-query" in html) is enabled
+    placeholder = "Auto-generated query (editable)" if enabled else "Search query"
+    assert f'placeholder="{placeholder}"' in html
 
 
 @override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})

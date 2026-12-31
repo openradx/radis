@@ -1,4 +1,4 @@
-# RADIS
+# <img src="resources/icons/logo.svg" width="40" align="texttop" alt=""> RADIS
 
 ## About
 
@@ -38,7 +38,7 @@ The detailed documentation of RADIS can be found at <https://openradx.github.io/
 - **Advanced Text Search**: Full-text search with boolean operators and metadata filters, plus a semantic mode that finds reports by a description when an embedding model is configured.
 - **Seamless PACS Viewer Integration**: Direct access to PACS viewers with deep linking to relevant studies, leveraging the viewer's capabilities for a smooth workflow.
 - **Automated Labeling**: A decision model assigns administrator-defined labels to reports, shown as badges and usable as a search filter.
-- **Structured Data Extraction**: Extraction jobs pull typed fields (text, numbers, booleans, selections) out of thousands of reports at once, with results exportable as CSV.
+- **Structured Data Extraction**: Extraction jobs pull typed fields (text, numbers, booleans, selections) out of thousands of reports at once, with results exportable as Excel files.
 - **Smart Notification System**: Subscription service that notifies users of new reports matching specific criteria, with optional LLM-based filter questions and data extraction per report.
 - **Report Chat**: Ask an AI assistant questions about an individual report in natural language.
 - **Bookmarking and Collection Management**: Organize reports into customizable collections with an intuitive bookmarking service for quick access and review.
@@ -55,7 +55,7 @@ The detailed documentation of RADIS can be found at <https://openradx.github.io/
 
 ## Architectural overview
 
-RADIS employs a sophisticated multi-container architecture, optimized for local deployment using Docker Swarm mode—a feature included with all Docker installations. This local-first approach ensures compliance with the strict data security requirements inherent in hospital and research environments where sensitive patient or research data is managed. By leveraging Docker Swarm, RADIS offers seamless scalability, allowing services to be easily adjusted to meet the specific computational demands of the deployment site. To simplify the setup process, RADIS provides intuitive deployment scripts, ensuring accessibility for users with varying levels of technical expertise.
+RADIS employs a sophisticated multi-container architecture, optimized for local deployment on a single server using Docker Compose. This local-first approach ensures compliance with the strict data security requirements inherent in hospital and research environments where sensitive patient or research data is managed. Services can run with several replicas to meet the specific computational demands of the deployment site. To simplify the setup process, RADIS provides intuitive deployment scripts, ensuring accessibility for users with varying levels of technical expertise.
 
 The RADIS web service is built on the robust Django Python framework, with data securely stored in a PostgreSQL database. By default, RADIS uses PostgreSQL's built-in full-text search and, when an embedding model is configured, a separate semantic search mode through the pg_vector extension. Other search systems, such as Vespa or ElasticSearch, can be plugged in through the search provider interface.
 

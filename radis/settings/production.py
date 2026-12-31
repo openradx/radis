@@ -10,7 +10,7 @@ ENVIRONMENT = "production"
 
 DATABASES["default"]["PASSWORD"] = env.str("POSTGRES_PASSWORD")  # noqa: F405
 
-# The web service runs multiple replicas behind Docker Swarm's routing mesh (no session
+# The web service runs multiple replicas behind a load balancing proxy (no session
 # stickiness), so the default per-process LocMemCache would miss on ~(N-1)/N of requests
 # (e.g. a search on page 1 warms one replica, page 2 lands on another). The database
 # backend shares the cache across all replicas through the Postgres they already use.
@@ -33,6 +33,10 @@ STORAGES["staticfiles"] = {  # noqa: F405
 }
 
 SECURE_SSL_REDIRECT = env.bool("DJANGO_SECURE_SSL_REDIRECT", default=True)
+
+# TLS is terminated by the proxy service. It always sets this header itself, so clients
+# can't spoof it.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 email_config = env.dj_email_url("DJANGO_EMAIL_URL")
 MAILERS = {

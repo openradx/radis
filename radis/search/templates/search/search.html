@@ -1,6 +1,5 @@
 {% extends "search/search_layout.html" %}
 {% load static from static %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     Search Reports
@@ -13,7 +12,7 @@
           x-data="SearchForm($el)"
           @submit="handleSubmit"
           x-ignore-empty-inputs>
-        <div class="row">{% crispy form form.query_helper %}</div>
+        <div class="row">{% include "search/form_elements/query_input.html" %}</div>
         <div class="row">
             <div class="col">
                 {% if form.errors %}
@@ -43,7 +42,25 @@
                 <div id="filters" class="card mt-3">
                     <div class="card-body">
                         <h5 class="card-title">Filters</h5>
-                        {% crispy form form.filters_helper %}
+                        {# The alert lists the errors of all fields #}
+                        <c-form-field :field="form.language" small :show-errors="False" />
+                        <c-form-field :field="form.modalities" small :show-errors="False" />
+                        {% if form.labels.field.choices %}
+                            <c-form-field :field="form.labels" small :show-errors="False" />
+                        {% endif %}
+                        <c-form-field :field="form.study_date_from" small :show-errors="False" />
+                        <c-form-field :field="form.study_date_till" small :show-errors="False" />
+                        <c-form-field :field="form.study_description" small :show-errors="False" />
+                        <c-form-field :field="form.patient_sex" small :show-errors="False" />
+                        <c-range-slider legend="Age range"
+                                        :from-field="form.age_from"
+                                        :till-field="form.age_till"
+                                        :show-errors="False" />
+                        <div class="d-flex justify-content-center">
+                            <button type="button"
+                                    class="btn btn-sm btn-secondary"
+                                    @click="resetFilters">Reset filters</button>
+                        </div>
                     </div>
                 </div>
             </div>

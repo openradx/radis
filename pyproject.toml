@@ -12,13 +12,10 @@ dependencies = [
     "aiofiles>=24.1.0",
     "asyncinotify>=4.2.0",
     "channels>=4.2.0",
-    "crispy-bootstrap5>=2024.10",
     "cryptography>=44.0.1",
     "daphne>=4.1.2",
     "Django>=6.1",
-    "django-block-fragments>=0.1.1",
     "django-cotton>=1.6.0",
-    "django-crispy-forms>=2.3",
     "django-dbbackup>=5.3.0",
     "django-extensions>=3.2.3",
     "django-filter>=25.1",
@@ -43,7 +40,6 @@ dependencies = [
     "pycountry>=24.6.1",
     "pyparsing>=3.2.1",
     "Twisted[tls,http2]>=24.11.0",
-    "wait-for-it>=2.3.0",
     "watchfiles>=1.0.4",
     "whitenoise>=6.9.0",
     "xlsxwriter>=3.2.2",
@@ -99,7 +95,7 @@ default-groups = ["dev", "client", "docs"]
 constraint-dependencies = ["autobahn<25.11.1"]
 
 [tool.uv.sources]
-adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", tag = "0.29.0" }
+adit-radis-shared = { git = "https://github.com/openradx/adit-radis-shared.git", tag = "0.34.0" }
 radis-client = { path = "./radis-client", editable = true }
 
 [tool.pyright]

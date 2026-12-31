@@ -82,7 +82,9 @@ Analysis operations follow a Job -> Task pattern (similar to ADIT):
 
 ### Docker Services
 
+- **init**: One-shot bootstrap (`migrate`, superuser, in dev also example data) after `postgres` is healthy; the other app services wait until it succeeded (`depends_on`)
 - **web**: Django dev server with Daphne (port 8000)
+- **proxy**: Only in production: Caddy on 80/443, terminates TLS and balances the web replicas (`caddy/Caddyfile`)
 - **default_worker**: General background task processor (Procrastinate queue: `default`)
 - **llm_worker**: LLM-specific task processor (Procrastinate queue: `llm`)
 - **embeddings_worker**: Embedding task processor (Procrastinate queue: `embeddings`)
@@ -106,7 +108,10 @@ Key variables in `.env` (see `example.env`):
 - `LLM_CHATS_MODEL`, `LLM_QUERY_GENERATION_MODEL`, `LLM_EXTRACTIONS_MODEL`, `LLM_SUBSCRIPTIONS_MODEL`: Per-feature overrides, same form. Blank means use `LLM_DEFAULT_MODEL`
 
 - `SITE_NAME`, `SITE_DOMAIN`: Site framework settings
-- `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`: Initial superuser
+- `PACS_LINK_EXTRA_SCHEMES`: Comma-separated URL schemes allowed for a report's `pacs_link`
+  besides `http` and `https` (default none), for viewers opened by a custom scheme. A link
+  with another scheme is stored but its button is disabled
+- `SUPERUSER_USERNAME`, `SUPERUSER_EMAIL`, `SUPERUSER_PASSWORD`, `SUPERUSER_AUTH_TOKEN`: Superuser created by `create_superuser`
 
 Embeddings and search tuning (`radis.pgsearch`):
 
@@ -208,6 +213,51 @@ If a stack fails because a host port is taken ("port is already allocated", "add
   docs describe (`README.md`, `docs/`, this file, in-app help templates), update them in
   the same PR
 
+### Templates and Cotton Components
+
+For each piece of markup, the first line that fits decides:
+
+1. **Page skeleton**: `{% extends %}` and `{% block %}`
+2. **Rendered from Python** (HTMX response, mail): a template named `_name.html`,
+   which pages show with `{% include %}`. It may use components, but is never a component itself:
+   rendered directly, the defaults in `<c-vars>` replace the values from the context
+3. **Takes parameters or is used more than once**: a [Cotton](https://django-cotton.com) component,
+   never `{% include ... with ... %}`
+4. **Splits up one page or layout**: `{% include %}`
+
+Template tags return values, not markup. The exception is `bootstrap_icon`.
+
+Lay out a form in its template, with `<c-form-fields :form="form" />` for all fields below each other or
+`<c-form-errors>` and one `<c-form-field>` per field for anything else. CSS classes, placeholders, and
+Alpine and HTMX attributes belong there, too, not into the Python form. To filter a table by one field,
+use `<c-table-heading title="Tasks" :filter-field="filter.form.status" />` and set `strict = False` in
+the view, as an invalid filter then falls back to the default with a notice above the table.
+
+Before writing markup, look for a component:
+
+- **adit-radis-shared** (`common/templates/cotton/`): `page-heading`, `table-heading`, `pagination`,
+  `detail-row`, `action-button` (POST button with an optional confirmation), `dialog`, `help-button`,
+  `job-table`, `job-actions`, `task-actions`, `form-field`, `form-fields`, `form-control`,
+  `form-errors`, `filter-form`. What ADIT needs, too, belongs there
+- **RADIS** (`templates/cotton/` of an app): `expandable-text`, `formset`, `range-slider`,
+  `report-header`, `report-buttons`, `report-labels`, `output-field-list`, `output-field-form`,
+  `filter-question-form`, `subscription-form`
+
+When writing one:
+
+- Declare every attribute and named slot that the component reads, with a default:
+  `<c-vars title="" :job="None" :class="None" />` (djlint rejects `class=""`). An undeclared one falls
+  back to a page variable of the same name
+- Read only what context processors provide (`request`, `user`, `csrf_token`, `report_panel_buttons`)
+  from the page, pass everything else as an attribute
+- Use slots, not `{% block %}`: a page can't override a block of a component
+- Pass text whose line breaks are shown (`pre-line`) as an attribute (`:text="report.body"`), as a slot
+  also contains the line breaks of the template
+- Never put a value into inline JavaScript, but into a data attribute (see `action_button.html` in
+  adit-radis-shared)
+- Test it with the `render` fixture in `radis/core/tests/test_components.py`: `from_string()` alone
+  does not compile the Cotton syntax
+
 ## Key Dependencies
 
 - **adit-radis-shared**: Shared infrastructure (accounts, token auth, CLI commands, UI components)
@@ -225,36 +275,74 @@ If a stack fails because a host port is taken ("port is already allocated", "add
 - **Factories**: factory-boy with Faker for test data generation
 - **Timeout**: 60 seconds per test
 
+## Pull Requests
+
+- Before opening a pull request with a larger change, run a structured code review of the whole
+  diff (in Claude Code: `/code-review`). Larger means anything that changes behaviour beyond a
+  few obvious lines. In doubt, review.
+- Add a security review (`/security-review`), whatever the size, if the change touches
+  authentication or tokens, which reports a user may see (groups, withdrawn reports), the report
+  API, what is sent to the LLM or embedding endpoint or secrets, or adds a third-party component.
+- Fix what the reviews find, or say why not. Minor findings count too if the fix is cheap.
+- Every commit after the review is reviewed too, also before the pull request is open, but only
+  for what it changed. Run `/code-review <first>^..<last>` if it changes behaviour beyond a few
+  obvious lines, or a prompt or an instruction for agents beyond a typo. Otherwise read the diff;
+  in doubt, run the review. For a merge with conflicts, review the output of
+  `git show --remerge-diff <merge>`. If a commit touches what the security review is for, also run
+  `/security-review`, which always reads the whole branch as committed. Do this unasked, before
+  you report the work as done, and say which you did.
+- The description says what each review found, what was done about it, and what was not tested.
+
 ## API Examples
 
 Using `radis-client` for programmatic access:
 
 ```python
-from radis_client import RadisClient
+from datetime import UTC, date, datetime
+
+from radis_client import RadisClient, ReportData
 
 # Initialize client
 client = RadisClient(server_url="https://radis.example.com", auth_token="your-token")
 
-# Create a new report
-report = client.create_report({
-    "document_id": "DOC-12345",
-    "patient_id": "PAT-001",
-    "patient_birth_date": "1980-01-15",
-    "patient_sex": "M",
-    "study_datetime": "2024-03-15T10:30:00",
-    "study_description": "CT Thorax",
-    "body": "Findings: No acute abnormality...",
-    "groups": ["radiology"]
-})
+# Create a new report (every field is required)
+data = ReportData(
+    document_id="DOC-12345",
+    language="en",
+    # Group IDs, not names. The token's user must be staff and, unless a superuser, in these groups
+    groups=[1],
+    pacs_aet="PACS1",
+    pacs_name="Main PACS",
+    pacs_link="https://pacs.example.com/studies/1.2.3",
+    patient_id="PAT-001",
+    patient_birth_date=date(1980, 1, 15),
+    patient_sex="M",
+    study_description="CT Thorax",
+    study_datetime=datetime(2024, 3, 15, 10, 30, tzinfo=UTC),
+    study_instance_uid="1.2.3",
+    accession_number="ACC-001",
+    modalities=["CT"],
+    metadata={"series_instance_uid": "1.2.3.4"},
+    body="Findings: No acute abnormality...",
+)
+report = client.create_report(data)
 
 # Retrieve a report
 report = client.retrieve_report("DOC-12345", full=True)
 
-# Update a report (with upsert)
-client.update_report("DOC-12345", {"body": "Updated findings..."}, upsert=True)
+# Update a report (always the full report, partial updates are not supported)
+data.body = "Updated findings..."
+client.update_report("DOC-12345", data, upsert=True)
 ```
 
 ## Troubleshooting
+
+Plain `docker compose` does not find the project, and the compose files require `PROJECT_VERSION`
+(any value will do). Where a command below says `docker compose`, run
+`PROJECT_VERSION=dev docker compose -f docker-compose.base.yml -f docker-compose.dev.yml -p radis_dev`
+instead (in production with `docker-compose.prod.yml` and `-p radis_prod`). If `.env` sets
+`STACK_NAME`, as in every worktree, put that name after `-p`, or you reach the main checkout's
+stack.
 
 ### Search Not Returning Expected Results
 
@@ -315,7 +403,9 @@ client.update_report("DOC-12345", {"body": "Updated findings..."}, upsert=True)
 ### Report Import Issues
 
 - Validate document_id is unique
-- Check required fields: document_id, patient_id, body
+- Check that all fields are sent (see "API Examples"). Only `pacs_link`, `study_description`,
+  `study_instance_uid`, `accession_number`, `modalities` and `metadata` may be empty
+- Check the token's user is staff, otherwise the API answers 403
 - Verify group exists and user has access
 - Check date formats match ISO 8601
 

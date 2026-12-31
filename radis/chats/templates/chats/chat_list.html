@@ -1,21 +1,17 @@
-{% extends "collections/collections_layout.html" %}
+{% extends "chats/chats_layout.html" %}
 {% load bootstrap_icon from common_extras %}
-{% load crispy from crispy_forms_tags %}
 {% block title %}
     Chats
 {% endblock title %}
 {% block heading %}
     <c-page-heading title="Chats">
         <c-slot name="right">
-            <form action="{% url 'chat_clear_all' %}" method="post">
-                {% csrf_token %}
-                <button type="submit"
-                        class="btn btn-danger"
-                        onclick="return confirm(`Really delete all chats?`)">
-                    {% bootstrap_icon "trash" %}
-                    Clear all
-                </button>
-            </form>
+            <c-action-button url="{% url 'chat_clear_all' %}"
+                             confirm="Really delete all chats?"
+                             variant="danger"
+                             icon="trash">
+                Clear all
+            </c-action-button>
             <a href="{% url 'chat_create' %}" class="btn btn-primary">
                 {% bootstrap_icon "plus-lg" %}
                 New chat

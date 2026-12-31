@@ -61,9 +61,12 @@ def check_embedding_dim_matches_migration(app_configs, **kwargs):
                 f"dim baked into the pgsearch migrations "
                 f"(vector({migration_dim})). Writes will fail with a pgvector "
                 f"dimension error. Either set "
-                f"EMBEDDINGS_DIM={migration_dim}, or run `makemigrations "
-                f"pgsearch` to capture the new dim and follow the §4.5 "
-                f"procedure to drop and recreate the embedding column.",
+                f"EMBEDDINGS_DIM={migration_dim}, or change the column: run "
+                f"`makemigrations pgsearch --skip-checks` (this check blocks it "
+                f"otherwise), clear the stored vectors with "
+                f"`ReportSearchIndex.objects.update(embedding=None)` in the "
+                f"Django shell (PostgreSQL cannot convert them), run `migrate`, "
+                f"and re-embed all reports with `embed_pending`.",
                 id="pgsearch.E001",
                 hint=(
                     "Update EMBEDDINGS_DIM in your .env to match the existing "

@@ -1,0 +1,27 @@
+{# The fields to create or update a subscription #}
+<c-vars :form="None" :filter-formset="None" :output-formset="None" />
+<c-form-errors :form="form" />
+<div class="row">
+    <div class="col-md">
+        <c-form-field :field="form.name" />
+        <c-form-field :field="form.send_finished_mail" />
+        <c-formset :formset="filter_formset"
+                   form-component="filter-question-form"
+                   legend="Filter Questions"
+                   add-form-label="Add Filter Question" />
+        <c-formset :formset="output_formset"
+                   form-component="output-field-form"
+                   legend="Extraction Fields"
+                   add-form-label="Add Extraction Field" />
+    </div>
+    <div id="filters" class="col-4">
+        <c-form-field :field="form.patient_id" />
+        <c-form-field :field="form.language" />
+        <c-form-field :field="form.modalities" />
+        <c-form-field :field="form.study_description" />
+        <c-form-field :field="form.patient_sex" />
+        <c-range-slider legend="Age range"
+                        :from-field="form.age_from"
+                        :till-field="form.age_till" />
+    </div>
+</div>

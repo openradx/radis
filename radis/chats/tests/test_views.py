@@ -10,39 +10,27 @@ we can assert the assembled message history reaches the model. Each call returns
 a fresh awaitable (the view calls ``chat()`` more than once per request).
 """
 
-import contextlib
+import re
+from html import unescape
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
 from channels.db import database_sync_to_async
-from django.http import HttpResponse
+from django.conf import settings
 from django.test import AsyncClient, Client
 from django.urls import reverse
 from django.utils import timezone
 
 from radis.chats.models import Chat, ChatMessage, ChatRole
+from radis.core.utils.rate_limit import RateLimited
 from radis.reports.factories import ReportFactory
 from radis.reports.models import Report
 
 # HTMX marker header. Passed via ``headers=`` so the test client sets HTTP_HX_REQUEST,
 # which the views require (a missing header raises SuspiciousOperation -> 400).
 HX_HEADERS = {"HX-Request": "true"}
-
-
-@contextlib.contextmanager
-def _stub_render():
-    """Neutralise template rendering for the success-path views.
-
-    The chats partials use django-template-partials includes
-    ("chats/chat.html#heading") that don't resolve under a plain unit-test
-    render. We assert on DB side effects and the captured LLM calls instead of
-    on the rendered HTML, so replace views.render with a trivial response. All
-    view logic (prompt assembly, LLM calls, persistence) still runs unchanged.
-    """
-    with patch("radis.chats.views.render", return_value=HttpResponse("ok")):
-        yield
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +68,35 @@ def make_capturing_async_openai_mock(*contents: str) -> tuple[MagicMock, _AsyncC
     return openai_mock, capture
 
 
+def assert_form_replaces_itself(content: str) -> None:
+    """The response brings its own #chat-with-form, so an inner swap would nest two of them."""
+    assert content.count('hx-target="#chat-with-form"') == 1
+    assert content.count('hx-swap="outerHTML"') == 1
+
+
+def assert_prompt_grows_and_submits_on_enter(content: str) -> None:
+    """The Alpine directives of the prompt, see core.js, only work inside of an x-data."""
+    [textarea] = re.findall(r"<textarea[^>]*>", content)
+    assert {"x-data", "x-grow", "x-prompt", 'rows="1"'} <= set(textarea.rstrip(">").split())
+
+
+def assert_is_chat_partial(content: str) -> None:
+    """The HTMX response holds the out-of-band heading and the form, not a whole page."""
+    assert "<html" not in content
+    assert content.count('<div id="chat-heading" hx-swap-oob="true">') == 1
+    assert content.count('<div id="chat-with-form">') == 1
+    assert_form_replaces_itself(content)
+    assert_prompt_grows_and_submits_on_enter(content)
+
+
+def assert_is_chat_page(content: str) -> None:
+    assert content.count("<html") == 1
+    assert content.count('<div id="chat-heading"') == 1
+    assert content.count('<div id="chat-with-form">') == 1
+    assert_form_replaces_itself(content)
+    assert_prompt_grows_and_submits_on_enter(content)
+
+
 async def _login(user) -> AsyncClient:
     client = AsyncClient()
     await database_sync_to_async(client.force_login)(user)
@@ -112,7 +129,7 @@ async def test_create_chat_general_prompt_persists_messages_and_title():
     client = await _login(user)
 
     openai_mock, capture = make_capturing_async_openai_mock("LLM answer", "Generated Title")
-    with patch("openai.AsyncOpenAI", return_value=openai_mock), _stub_render():
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
         resp = await client.post(
             reverse("chat_create"),
             data={"prompt": "What is pneumonia?", "report_id": ""},
@@ -127,6 +144,17 @@ async def test_create_chat_general_prompt_persists_messages_and_title():
     # Title comes from the (stripped, punctuation-trimmed) second LLM response.
     assert chat.title == "Generated Title"
 
+    assert resp["HX-Push-Url"] == reverse("chat_detail", args=[chat.pk])
+    content = resp.content.decode()
+    assert_is_chat_partial(content)
+    assert "Chat: Generated Title" in content
+    assert "What is pneumonia?" in content
+    assert "LLM answer" in content
+    # The next prompt continues the new chat instead of creating another one.
+    assert f'hx-post="{reverse("chat_update", args=[chat.pk])}"' in content
+    # The system prompt is internal.
+    assert settings.CHAT_GENERAL_SYSTEM_PROMPT not in unescape(content)
+
     # Three messages stored in order: SYSTEM, USER, ASSISTANT.
     msgs = await database_sync_to_async(
         lambda: list(chat.messages.order_by("id").values_list("role", "content"))
@@ -138,8 +166,6 @@ async def test_create_chat_general_prompt_persists_messages_and_title():
     # Two LLM calls: one for the answer, one for the title.
     assert len(capture.calls) == 2
     # The answer call sends the general system prompt + the user prompt.
-    from django.conf import settings
-
     answer_messages = capture.calls[0]["messages"]
     assert answer_messages[0]["content"] == settings.CHAT_GENERAL_SYSTEM_PROMPT
     assert answer_messages[1]["content"] == "What is pneumonia?"
@@ -157,7 +183,7 @@ async def test_create_chat_with_report_embeds_report_body_in_system_prompt():
     client = await _login(user)
 
     openai_mock, capture = make_capturing_async_openai_mock("answer", "title")
-    with patch("openai.AsyncOpenAI", return_value=openai_mock), _stub_render():
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
         resp = await client.post(
             reverse("chat_create"),
             data={"prompt": "Summarize", "report_id": str(report.pk)},
@@ -168,6 +194,11 @@ async def test_create_chat_with_report_embeds_report_body_in_system_prompt():
 
     chat = await database_sync_to_async(Chat.objects.get)()
     assert await database_sync_to_async(lambda: chat.report)() == report
+
+    content = resp.content.decode()
+    assert_is_chat_partial(content)
+    assert content.count("UNIQUE-REPORT-FINDINGS-XYZ") == 1
+    assert reverse("report_detail", args=[report.pk]) in content
 
     # The report body must be substituted into the system prompt that reaches the LLM.
     system_prompt = capture.calls[0]["messages"][0]["content"]
@@ -239,6 +270,25 @@ async def test_create_chat_post_without_htmx_is_rejected():
     assert await database_sync_to_async(Chat.objects.count)() == 0
 
 
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_create_chat_with_blank_prompt_renders_the_form_error():
+    user = await database_sync_to_async(UserFactory.create)(is_active=True)
+    client = await _login(user)
+
+    openai_mock, capture = make_capturing_async_openai_mock("answer", "title")
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
+        resp = await client.post(
+            reverse("chat_create"), data={"prompt": " ", "report_id": ""}, headers=HX_HEADERS
+        )
+
+    assert resp.status_code == 200
+    content = resp.content.decode()
+    assert_is_chat_partial(content)
+    assert "This field is required." in content
+    assert capture.calls == []
+
+
 # --------------------------------------------------------------------------- #
 # chat_update_view (multi-turn history)
 # --------------------------------------------------------------------------- #
@@ -263,7 +313,7 @@ async def test_update_chat_sends_full_history_and_appends_turn():
     )
 
     openai_mock, capture = make_capturing_async_openai_mock("second answer")
-    with patch("openai.AsyncOpenAI", return_value=openai_mock), _stub_render():
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
         resp = await client.post(
             reverse("chat_update", args=[chat.pk]),
             data={"prompt": "second question"},
@@ -283,12 +333,46 @@ async def test_update_chat_sends_full_history_and_appends_turn():
         {"role": "user", "content": "second question"},
     ]
 
+    content = resp.content.decode()
+    assert_is_chat_partial(content)
+    shown = ["first question", "first answer", "second question", "second answer"]
+    positions = [content.index(text) for text in shown]
+    assert positions == sorted(positions)
+    assert "SYS-PROMPT" not in content
+
     # The new user + assistant messages were persisted.
     roles = await database_sync_to_async(
         lambda: list(chat.messages.order_by("id").values_list("role", "content"))
     )()
     assert roles[-2] == (ChatRole.USER, "second question")
     assert roles[-1] == (ChatRole.ASSISTANT, "second answer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_update_chat_renders_an_error_when_the_llm_is_rate_limited():
+    user = await database_sync_to_async(UserFactory.create)(is_active=True)
+    client = await _login(user)
+    chat = await database_sync_to_async(Chat.objects.create)(owner=user, title="t")
+    await database_sync_to_async(ChatMessage.objects.create)(
+        chat=chat, role=ChatRole.USER, content="first question"
+    )
+
+    with patch("radis.chats.views.AsyncChatClient.chat", side_effect=RateLimited):
+        resp = await client.post(
+            reverse("chat_update", args=[chat.pk]),
+            data={"prompt": "second question"},
+            headers=HX_HEADERS,
+        )
+
+    assert resp.status_code == 200
+    content = resp.content.decode()
+    assert_is_chat_partial(content)
+    assert "The LLM service is busy." in content
+    assert "first question" in content
+    # The failed prompt stays in the form so that it can be sent again.
+    assert "second question</textarea>" in content
+    assert await database_sync_to_async(chat.messages.count)() == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -370,10 +454,7 @@ async def test_create_chat_renders_an_error_when_the_provider_rejects_the_reques
     openai_mock = MagicMock()
     openai_mock.chat.completions.create.side_effect = make_bad_request_error()
 
-    with (
-        patch("openai.AsyncOpenAI", return_value=openai_mock),
-        patch("radis.chats.views.render", return_value=HttpResponse("ok")) as render_mock,
-    ):
+    with patch("openai.AsyncOpenAI", return_value=openai_mock):
         resp = await client.post(
             reverse("chat_create"),
             data={"prompt": "What is pneumonia?", "report_id": ""},
@@ -386,9 +467,10 @@ async def test_create_chat_renders_an_error_when_the_provider_rejects_the_reques
 
     # The user is told the request failed, and not that the service is merely busy:
     # a rejected parameter does not get better by trying again.
-    context = render_mock.call_args.args[2]
-    assert context["error"]
-    assert "busy" not in context["error"]
+    content = resp.content.decode()
+    assert_is_chat_partial(content)
+    assert "The LLM service could not answer this request." in content
+    assert "busy" not in content
 
 
 # --------------------------------------------------------------------------- #
@@ -408,6 +490,7 @@ def test_chat_list_hides_chats_on_withdrawn_reports(client: Client):
     response = client.get(reverse("chat_list"))
 
     content = response.content.decode()
+    assert "chats/chats.css" in content
     assert "general chat" in content
     assert "report chat" not in content
 
@@ -431,8 +514,7 @@ def test_chat_detail_still_serves_reportless_chats(client: Client):
     chat = Chat.objects.create(owner=user, title="general chat")
     client.force_login(user)
 
-    with _stub_render():
-        response = client.get(reverse("chat_detail", args=[chat.pk]))
+    response = client.get(reverse("chat_detail", args=[chat.pk]))
 
     assert response.status_code == 200
 
@@ -474,11 +556,11 @@ async def test_create_chat_page_opens_for_a_live_report_only():
     )
     client = await _login(user)
 
-    with _stub_render():
-        live_resp = await client.get(reverse("chat_create"), {"report_id": live.pk})
-        gone_resp = await client.get(reverse("chat_create"), {"report_id": gone.pk})
+    live_resp = await client.get(reverse("chat_create"), {"report_id": live.pk})
+    gone_resp = await client.get(reverse("chat_create"), {"report_id": gone.pk})
 
     assert live_resp.status_code == 200
+    assert_is_chat_page(live_resp.content.decode())
     assert gone_resp.status_code == 404
 
 
@@ -516,8 +598,8 @@ def test_chat_on_a_live_report_stays_listed_and_readable(client: Client):
     client.force_login(user)
 
     listing = client.get(reverse("chat_list"))
-    with _stub_render():
-        detail = client.get(reverse("chat_detail", args=[chat.pk]))
+    detail = client.get(reverse("chat_detail", args=[chat.pk]))
 
     assert "live report chat" in listing.content.decode()
     assert detail.status_code == 200
+    assert_is_chat_page(detail.content.decode())

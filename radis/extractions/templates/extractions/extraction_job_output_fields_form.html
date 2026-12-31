@@ -1,19 +1,11 @@
 {% extends "extractions/extractions_layout.html" %}
-{% load crispy from crispy_forms_tags %}
-{% load bootstrap_icon from common_extras %}
 {% block title %}
     New Extraction Job
 {% endblock title %}
 {% block heading %}
     <c-page-heading title="New Extraction Job - Define Fields (Step 1 of 3)">
         <c-slot name="left">
-            <button type="button"
-                    class="btn btn-info"
-                    hx-get="{% url 'extraction_help' %}"
-                    hx-target="#htmx-dialog">
-                Help
-                {% bootstrap_icon "question-circle" %}
-            </button>
+            <c-help-button url="{% url 'extraction_help' %}" />
         </c-slot>
     </c-page-heading>
 {% endblock heading %}
@@ -23,7 +15,9 @@
             <form action="" method="post" x-data="FormSet($el)">
                 {% csrf_token %}
                 {{ wizard.management_form }}
-                <c-formset :formset="formset" add-form-label="Add Field" />
+                <c-formset :formset="formset"
+                           form-component="output-field-form"
+                           add-form-label="Add Field" />
                 <div class="d-flex justify-content-between">
                     <div class="d-flex gap-2">
                         <button type="submit"

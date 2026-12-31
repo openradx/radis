@@ -6,6 +6,7 @@ from django.contrib.auth.models import Permission
 from django.contrib.messages import get_messages
 from django.test import Client
 from django.urls import reverse
+from pytest_django.fixtures import Settings
 
 from radis.core.models import AnalysisJob, AnalysisTask
 from radis.extractions.factories import ExtractionJobFactory, ExtractionTaskFactory
@@ -13,11 +14,13 @@ from radis.extractions.factories import ExtractionJobFactory, ExtractionTaskFact
 
 class TestHealthView:
     @pytest.mark.django_db
-    def test_health_endpoint_returns_ok(self, client: Client):
+    def test_health_endpoint_returns_ok(self, client: Client, settings: Settings):
+        settings.PROJECT_VERSION = "1.2.3"
+
         response = client.get(reverse("health"))
 
         assert response.status_code == 200
-        assert response.json() == {"status": "ok"}
+        assert response.json() == {"status": "ok", "version": "1.2.3"}
 
 
 @pytest.mark.django_db

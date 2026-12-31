@@ -169,8 +169,8 @@ def test_bulk_membership_delete_updates_every_affected_row():
 
 def test_deleting_a_report_does_not_error():
     """Deleting a Report cascades to both the membership rows and the index row,
-    firing the membership trigger against a row that may already be gone. The
-    spec calls that harmless in either cascade order; this pins it."""
+    firing the membership trigger against a row that may already be gone.
+    That must be harmless in either cascade order."""
     report = ReportFactory.create(language=LanguageFactory.create(code="en"))
     report.groups.add(GroupFactory.create())
     report_pk = report.pk

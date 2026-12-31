@@ -95,10 +95,11 @@ The same applies to the container recipe: `-p 11434:11434` publishes on every in
 loopback bind is already reachable from containers, so neither adjustment is needed there.
 
 Verify from inside a container — note the single quotes, so the variable is expanded there rather
-than by your own shell:
+than by your own shell. `radis_dev` is the default stack name; if your `.env` sets `STACK_NAME`, as in
+every git worktree, use that here and in the commands below:
 
 ```terminal
-docker compose exec web sh -c 'curl -sf -H "Authorization: Bearer $LLM_API_KEY" "$LLM_BASE_URL/models"'
+docker exec radis_dev-web-1 sh -c 'curl -sf -H "Authorization: Bearer $LLM_API_KEY" "$LLM_BASE_URL/models"'
 ```
 
 The header is harmless against providers that ignore the key, and required by those that do not.
@@ -135,7 +136,7 @@ for vLLM and SGLang since they serve one model per process.
 Check that the endpoint actually serves the model, the same way you would check the LLM one:
 
 ```terminal
-docker compose exec web sh -c 'curl -sf -H "Authorization: Bearer ${EMBEDDINGS_API_KEY:-$LLM_API_KEY}" "${EMBEDDINGS_BASE_URL:-$LLM_BASE_URL}/models"'
+docker exec radis_dev-web-1 sh -c 'curl -sf -H "Authorization: Bearer ${EMBEDDINGS_API_KEY:-$LLM_API_KEY}" "${EMBEDDINGS_BASE_URL:-$LLM_BASE_URL}/models"'
 ```
 
 The `:-` fallbacks mirror what the settings do, so this probes the endpoint the app will
@@ -144,7 +145,7 @@ actually use whether or not you overrode it.
 Existing reports are not embedded retroactively by the switch. Backfill them with:
 
 ```terminal
-docker compose exec web ./manage.py embed_pending
+docker exec radis_dev-web-1 ./manage.py embed_pending
 ```
 
 A GGUF-quantized embedding model produces slightly different vectors than the bf16
@@ -200,7 +201,7 @@ uv run cli compose-up  # restart containers (migrations run automatically)
 
 !!! note "Development vs Production"
     **Development**: Use `uv run cli compose-up` for local development.
-    **Production**: Use `uv run cli stack-deploy` for production deployment with Docker Swarm.
+    **Production**: Use `uv run cli compose-up` with `ENVIRONMENT=production` in `.env`.
 
 ## Reporting Issues
 

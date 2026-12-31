@@ -71,7 +71,7 @@ Use "Reset filters" to clear all filters at once.
 
 #### Search Results
 
-Each result shows its position in the list, the patient age and sex, modalities and study description. Full-text results show a highlighted excerpt, semantic results the opening of the report. Click "Show full report" to read the entire text. Results are paginated; the page size can be changed below the list. Each result panel has buttons to open the report details, add the report to a collection, add a note, start a chat about the report, and open the study in your PACS viewer.
+Each result shows its position in the list, the patient age and sex, modalities and study description. Full-text results show a highlighted excerpt, semantic results the opening of the report. Click "Show full report" to read the entire text. Results are paginated; the page size can be changed below the list. Each result panel has buttons to open the report details, add the report to a collection, add a note, start a chat about the report, and open the study in your PACS viewer (disabled if the report has no usable link).
 
 The report details page shows all metadata of a report (document ID, patient, study, accession number, modalities, additional metadata), its labels, and the full text. The arrows next to the Patient ID open a list of the same patient's earlier reports, later reports, or all reports.
 
@@ -94,7 +94,7 @@ Collections allow you to organize reports for easy access:
 1. Go to the "Collections" section to view your collections
 2. Click "Add new collection" to create a new collection
 3. Add reports to collections by clicking the collection button on report panels. The same dialog removes a report from a collection again and preselects the collection you used last
-4. View collection contents by clicking on the collection name. A collection page has buttons to rename, export (as an Excel spreadsheet with the report metadata and text), or delete the collection
+4. View collection contents by clicking on the collection name. A collection page has buttons to rename, export (as an [Excel file](#excel-files) with the report metadata and text), or delete the collection
 
 Collections are useful for:
 
@@ -134,7 +134,7 @@ The subscription list shows how many reports each subscription has collected, wi
 
 - Each matched report is shown with its header, a preview of the text, and — if you defined extraction fields — the extracted values
 - Sort by arrival or study date, and narrow the list with the filters on the side (Patient ID, Study Description, Study Date, Modalities)
-- Click "Download Extractions as CSV" to export the extracted values as a spreadsheet. Only reports with extracted values are included, so the file is empty for a subscription without extraction fields
+- Click "Download Extractions as Excel" to export the extracted values, see [Excel files](#excel-files). Only reports with extracted values are included, so the table is empty for a subscription without extraction fields
 - Opening the inbox marks its reports as seen
 
 Use the "Edit" and "Delete" buttons on the subscription page to change or remove a subscription. Changes apply to future refreshes only; reports already in the inbox stay there.
@@ -157,11 +157,17 @@ Extraction jobs let you pull structured data out of many reports at once. Creati
 Jobs of regular users start in the "Unverified" state and are queued once an administrator has verified them. On the job page you can follow the progress of the individual tasks and, once results come in:
 
 - Click **View Results** to browse the extracted values in a table with one column per field. When a report does not contain the information for a field, the cell stays empty; the AI is instructed not to guess a value
-- Click **Download CSV** to export the table (empty cells stay empty)
+- Click **Download Excel** to export the table (empty cells stay empty), see [Excel files](#excel-files)
 - Use the control panel to cancel a running job, resume a canceled one, retry failed tasks, or delete the job. Administrators additionally see buttons to verify a job and to restart it entirely
 - Click a task to see its reports and the extracted values per report
 
 The "Extractions" menu item opens the wizard directly; click "Previous Jobs" in step 2 of the wizard (or "Job List" on a job page) to see all your jobs. Administrators can lock the Extractions section temporarily, e.g. during maintenance; you then see a notice instead of the wizard.
+
+#### Excel files
+
+The Excel files of collections, extraction jobs and subscription inboxes contain text unchanged, apart from the few exceptions below, so identifiers keep their leading zeros, and a text like `=1+1` is not taken for a formula. Text cells have the Excel format "Text", so what you type into them stays text, too, also a formula. Numbers can be used in calculations, except whole numbers with more than 15 digits, which Excel can't represent exactly and which are stored as text. The values of an array field are in one cell, separated by semicolons. Study dates are in the time zone of the server. The column `document_id` (`Document ID` for collections) contains the ID under which the report was imported, so that you can find it in its source system.
+
+Excel can't hold more than 32,767 characters in a cell, no control characters other than tabs and line breaks, and no invalid Unicode characters (e.g. U+FFFE). A longer text is shortened, with a remark at its end, and characters that are not allowed are replaced by `�`. If there are such cells, the additional sheet **Notes** lists them. Line breaks with a carriage return (CRLF or CR, e.g. from Windows) are stored as simple ones (LF), without a note.
 
 ### 7. Chats (AI Assistant)
 

@@ -12,10 +12,10 @@ cd radis_prod  # or whatever you named your production folder
 uv sync
 cp ./example.env ./.env  # set ENVIRONMENT=production and adjust the variables (see below)
 uv run cli compose-pull  # pulls the Docker image (RADIS_IMAGE, default ghcr.io/openradx/radis:latest)
-uv run cli stack-deploy  # starts the Docker Swarm stack
+uv run cli compose-up  # starts the containers in the background
 ```
 
-`stack-deploy` refuses to run unless `ENVIRONMENT=production` is set in `.env`. It does not build anything; the stack runs the pre-built image named by `RADIS_IMAGE`.
+With `ENVIRONMENT=production` in `.env`, `compose-up` does not build anything; the containers run the pre-built image named by `RADIS_IMAGE`.
 
 ### Environment Variables
 
@@ -23,16 +23,16 @@ All settings are read from `.env`; the comments in `example.env` describe every 
 
 - `ENVIRONMENT=production`
 - Secrets: `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD`, `TOKEN_AUTHENTICATION_SALT`, `SUPERUSER_PASSWORD`, `SUPERUSER_AUTH_TOKEN` (generate with `uv run cli generate-django-secret-key`, `generate-secure-password`, `generate-auth-token`)
-- Hosts: `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, `SITE_DOMAIN`, `SITE_NAME`
+- Hosts: `DJANGO_ALLOWED_HOSTS` (must include `localhost`, as the health check uses it), `DJANGO_CSRF_TRUSTED_ORIGINS`, `SITE_DOMAIN`, `SITE_NAME`
 - LLM: `LLM_BASE_URL`, `LLM_DEFAULT_MODEL` (both required, RADIS refuses to start without them; see [LLM and Embeddings Configuration](#llm-and-embeddings-configuration)). The `host.docker.internal` default from `example.env` is a development convenience that is not injected into the production stack, so point `LLM_BASE_URL` at an endpoint the stack's nodes can reach. `EMBEDDINGS_MODEL` is optional; leave it empty for full-text search only
 - SSL: `SSL_SERVER_CERT_FILE`, `SSL_SERVER_KEY_FILE`, `SSL_SERVER_CHAIN_FILE` (`uv run cli generate-certificate-chain` builds the chain from your CA-signed certificate)
 - Email: `DJANGO_EMAIL_URL`, `DJANGO_SERVER_EMAIL`, `DJANGO_ADMIN_EMAIL`, `DJANGO_ADMIN_FULL_NAME`, `SUPPORT_EMAIL`
 - Folders: `BACKUP_DIR` (see [Backups](../backups.md))
 
-Optional tuning: `RADIS_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host), `BACKUP_CRON` and `BACKUP_ENABLED`, `TIME_ZONE`, the `EMBEDDINGS_*` and `SEARCH_*` groups (see [Embeddings and search](#embeddings-and-search)), the `DECISION_MODEL*` and `LABELING_*` groups (see [Auto-Labeling](#auto-labeling)), `ANALYSIS_STALLED_WORKER_GRACE_SECONDS` and `ANALYSIS_SWEEP_CRON` (see [Background Workers](#background-workers-and-crash-recovery)), `OTEL_EXPORTER_OTLP_ENDPOINT`, and `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` behind a proxy.
+Optional tuning: `RADIS_IMAGE` and `STACK_NAME` (a second stack such as staging on the same host), `BACKUP_CRON` and `BACKUP_ENABLED`, `TIME_ZONE`, `PACS_LINK_EXTRA_SCHEMES` (see [PACS Links](#pacs-links)), the `EMBEDDINGS_*` and `SEARCH_*` groups (see [Embeddings and search](#embeddings-and-search)), the `DECISION_MODEL*` and `LABELING_*` groups (see [Auto-Labeling](#auto-labeling)), `ANALYSIS_STALLED_WORKER_GRACE_SECONDS` and `ANALYSIS_SWEEP_CRON` (see [Background Workers](#background-workers-and-crash-recovery)), `OTEL_EXPORTER_OTLP_ENDPOINT`, and `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` behind a proxy.
 
-!!! warning "No quotes in .env"
-    Values must not be wrapped in quotes; Docker Swarm treats them as part of the value, and `stack-deploy` refuses to run when it finds any.
+!!! warning "No quotes or variables in .env"
+    Values must not be wrapped in quotes; they are passed to the containers as part of the value, and `compose-up` refuses to run when it finds any. Variables like `${HOME}` are not replaced, so write out the paths. Comments must be on their own line: in `POSTGRES_PASSWORD=secret # comment` the comment becomes part of the password for some of the containers, and the database rejects it.
 
 ### Email
 
@@ -47,13 +47,13 @@ Subjects are prefixed with `[RADIS]`. To check the settings, run the `send_test_
 
 ### Running Management Commands
 
-Some sections below ask you to run a management command (`embed_pending`, `labels_status`, `sweep_stale_tasks`, `send_test_mail`). They run inside the `web` container. In production the stack runs under Docker Swarm, so find the container first:
+Some sections below ask you to run a management command (`embed_pending`, `labels_status`, `sweep_stale_tasks`, `send_test_mail`). They run inside the `web` container. In production:
 
 ```terminal
-docker exec -it $(docker ps -q -f name=radis_prod_web | head -n1) ./manage.py labels_status
+docker exec -it radis_prod-web-1 ./manage.py labels_status
 ```
 
-`radis_prod` is the stack name (`STACK_NAME`, default `radis_prod`). In development `docker compose exec web ./manage.py labels_status` does the same.
+`radis_prod` is the stack name (`STACK_NAME`, default `radis_prod`). In development use `radis_dev-web-1`.
 
 ## Updating RADIS
 
@@ -63,19 +63,45 @@ Follow these steps to safely update your RADIS installation:
 2. **Enable maintenance mode**: In Django Admin, navigate to **Common** → **Project settings**, check "Maintenance" and save
 3. **Navigate to the production folder** (e.g. `radis_prod`, or whatever you named it)
 4. **Backup database**: Run `uv run cli db-backup` to create a database backup (see [Backups](../backups.md))
-5. **Remove stack**: Run `uv run cli stack-rm` to remove all Docker containers and services
+5. **Stop the containers**: Run `uv run cli compose-down` to remove all Docker containers
 6. **Pull latest changes**: Run `git pull origin main` to fetch the latest code updates
-7. **Update environment**: Compare `example.env` with your `.env` file and add any new environment variables or update changed values. Pay particular attention to the `LLM_*`, `EMBEDDINGS_*`, `SEARCH_*`, `DECISION_MODEL*`, `LABELING_*`, and `ANALYSIS_*` groups, which are explained below. Keep `STACK_NAME` unchanged, otherwise a second stack is deployed next to the old one. If labeling still uses the LLM, also follow [Switching from LLM labeling](#switching-from-llm-labeling) now: the containers only read `.env` when they are deployed
+7. **Update environment**: Compare `example.env` with your `.env` file and add any new environment variables or update changed values. Pay particular attention to the `LLM_*`, `EMBEDDINGS_*`, `SEARCH_*`, `DECISION_MODEL*`, `LABELING_*`, and `ANALYSIS_*` groups, which are explained below. Keep `STACK_NAME` unchanged, otherwise a second stack is deployed next to the old one. If labeling still uses the LLM, also follow [Switching from LLM labeling](#switching-from-llm-labeling) now: the containers only read `.env` when they are started
 8. **Pull Docker images**: Run `uv run cli compose-pull` to download the latest Docker images
-9. **Deploy stack**: Run `uv run cli stack-deploy` to start all services with the updated image
+9. **Start the containers**: Run `uv run cli compose-up` to start all services with the updated image. It returns when the migrations are done and the web service is healthy
 10. **Disable maintenance mode**: Uncheck "Maintenance" in **Project settings** and save
+
+!!! danger "Do not remove the volumes"
+    `uv run cli compose-down -- -v` deletes the volumes including the database. In production you must type the name of the stack to confirm it.
 
 Depending on what changed, one of these follow-up steps may be needed after the stack is up:
 
+- If the PACS buttons of reports are disabled and their links use a custom URL scheme, allow it (see [PACS Links](#pacs-links))
 - If you enabled or changed the embedding model, backfill the vectors of existing reports (see [Embeddings and search](#embeddings-and-search))
 - If you added or changed labels, run a labeling backfill (see [Auto-Labeling](#auto-labeling))
 
 Tasks that were interrupted by the restart are repaired automatically (see [Background Workers](#background-workers-and-crash-recovery)).
+
+## Migrating from Docker Swarm
+
+Earlier versions ran as a Docker Swarm stack. They now run with Docker Compose, which needs Docker Engine 25 and Docker Compose 2.30 or later. The volumes, and with them the database, are kept as long as `STACK_NAME` stays the same. Follow the update steps above with these differences:
+
+1. **Check the new image** before you stop anything: `docker pull ghcr.io/openradx/radis:latest`, then `docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' ghcr.io/openradx/radis:latest` must show a version newer than 0.9.0 (use your own image if you set `RADIS_IMAGE`). Older images don't work behind the new proxy, and the site would stay down.
+2. **Remove the Swarm stack** in step 5 with `docker stack rm radis_prod` (or `uv run cli stack-rm` before pulling the changes). If you set your own `STACK_NAME`, e.g. for a staging stack, use it instead of `radis_prod`, otherwise you stop the wrong stack. Wait until `docker ps` lists none of its containers anymore. Two PostgreSQL servers on the same volume would corrupt the database, so `compose-up` refuses to run while the Swarm stack is up.
+3. **Renew `docker-compose.override.yml`** from `docker-compose.override.yml.example` if you use the observability overlay. If `docker network inspect openradx-observability` shows an overlay network, it must be attachable (`"Attachable": true`), otherwise recreate it.
+4. **Clean up `.env`**: `WAIT_POSTGRES_TIMEOUT` and `WAIT_INIT_TIMEOUT` are no longer used.
+5. **Check the proxy**: Unlike Swarm, Compose passes the proxies in `~/.docker/config.json` to the containers. Requests to the LLM, including report texts, then go through this proxy unless the host is excluded. If you don't want that, set the proxy variables in `.env` as described in `example.env`.
+6. **Adjust your own scripts** that address containers by name: `radis_prod_web.1.<id>` is now `radis_prod-web-1`.
+
+!!! note "Already pulled the changes?"
+    The running Swarm stack is not affected by the new files, so there is no need to go back. But the updated CLI no longer finds its containers: `db-backup` stops with "Web container is not running", `compose-down` does not stop the stack, and `stack-rm` no longer exists. Create the backup directly in the old web container, then continue with `docker stack rm radis_prod` as described above:
+
+    ```bash
+    docker exec --env DJANGO_SETTINGS_MODULE=radis.settings.production $(docker ps -q --filter label=com.docker.swarm.service.name=radis_prod_web | head -n1) ./manage.py dbbackup --clean -v 2
+    ```
+
+    If you set your own `STACK_NAME`, use it instead of `radis_prod`.
+
+On the first start Compose warns that the volumes were "not created by Docker Compose"; this is expected. Swarm mode can stay on, it doesn't affect Compose. Only turn it off with `docker swarm leave --force` when no other Swarm stack runs on the server and no overlay network is needed anymore. If `docker network inspect -f '{{ .Driver }}' openradx-observability` shows `overlay`, the observability network still needs Swarm mode.
 
 ## LLM and Embeddings Configuration
 
@@ -106,7 +132,7 @@ By default RADIS runs full-text search only. Setting `EMBEDDINGS_MODEL` adds a S
 
 - `EMBEDDINGS_MODEL`: The embedding model, in the same `model[?param=value]` form. Leave empty for full-text search only
 - `EMBEDDINGS_BASE_URL`, `EMBEDDINGS_API_KEY`: Default to `LLM_BASE_URL` and `LLM_API_KEY`. Set them only when embeddings are served from a different endpoint, which is the normal case for vLLM and SGLang since they serve one model per process
-- `EMBEDDINGS_DIM`: Vector width (default `1024`). This is coupled to the database schema: changing it after deployment requires dropping the embedding column, re-migrating, and re-embedding all reports. If the model spec also sets `dimensions`, both must agree; RADIS checks this at startup
+- `EMBEDDINGS_DIM`: Vector width (default `1024`). This is coupled to the database schema: changing it after deployment requires a new migration, clearing the stored vectors, and re-embedding all reports; the error that RADIS then raises at startup (`pgsearch.E001`) names the steps. If the model spec also sets `dimensions`, both must agree; RADIS checks this at startup
 - `EMBEDDINGS_QUERY_INSTRUCTION`: Model-specific instruction prefix for the description text that is embedded (some models, e.g. Qwen3-Embedding, want one)
 - `EMBEDDINGS_QUERY_CACHE_TIMEOUT_SECONDS`: How long a query's vector stays cached (default 900 s). A swap that changes the model name, endpoint or parameters misses the old vectors by itself; lower it (and `SEARCH_RANKING_CACHE_TIMEOUT_SECONDS`) temporarily, or clear the cache, when the weights behind an unchanged endpoint and model name are replaced
 
@@ -135,9 +161,9 @@ minutes with `16GB` and 7 workers), and size `POSTGRES_SHM_SIZE_BYTES` at
 least as large as that memory value -- the parallel build pre-allocates it in
 `/dev/shm`, and other parallel queries can fail with "could not resize shared
 memory segment" while it runs. Plan the
-maintenance window around all of that, and do not shorten `WAIT_INIT_TIMEOUT`
-(default one hour, see the compose files) below the expected migration time --
-the services that wait on `init` exit when that timeout expires.
+maintenance window around all of that, and do not interrupt `compose-up`: it
+waits for the migrations in `init` without a timeout and starts the other
+services afterwards. If it was interrupted, run it again.
 
 Keep the web tier stopped for the whole migration, which steps 5 and 9 above
 already do -- do not start it early to "check on progress". While that
@@ -313,12 +339,22 @@ Administrators can import reports programmatically via the RADIS API or using th
 
 Every import or update of a report re-indexes it for search, queues it for embedding (if configured), and marks its labels for re-labeling on the next scan (see below). This also applies to updates that do not change the report text, so avoid re-pushing an unchanged corpus if you want to keep LLM load down.
 
+### PACS Links
+
+The `pacs_link` of a report is the target of its PACS button. It must be a complete URL starting with `http://` or `https://`. If your PACS viewer is opened by a custom URL scheme, e.g. `mypacs://study/1.2.3`, add the scheme to `.env` and run `compose-up` again:
+
+```
+PACS_LINK_EXTRA_SCHEMES=mypacs
+```
+
+Separate several schemes with commas. A report whose link is empty or has another scheme is imported all the same, but its PACS button is disabled. No re-import is needed after changing the setting.
+
 ### Withdrawing Reports
 
 Withdrawing takes a report out of circulation without deleting it. Users can
 no longer find or open it: it disappears from search, report lists,
 collections and their Excel export, notes, chats, subscription inboxes and
-their CSV, and extraction results, and links to it show "Not Found".
+their Excel export, and extraction results, and links to it show "Not Found".
 Extraction and subscription tasks skip it from then on. A task that is already
 running skips it too, unless it has already sent that report to the LLM.
 Nothing is deleted: the report and the notes, collection entries, chats, inbox
@@ -426,7 +462,7 @@ A task log entry with `HTTP 400` usually means that the report is longer than th
 
 ### Switching from LLM labeling
 
-Earlier versions labeled reports with the LLM. When updating from one, change `.env` before you deploy; after a later change, run `uv run cli stack-deploy` again:
+Earlier versions labeled reports with the LLM. When updating from one, change `.env` before you start the containers; after a later change, run `uv run cli compose-up` again:
 
 1. Set `DECISION_MODEL_URL` and `DECISION_MODEL`; otherwise labeling is off
 2. Check `LABELING_GATE_BATCH_SIZE`: RADIS refuses to start with a value outside 1 to 64
@@ -470,13 +506,13 @@ Subscriptions are refreshed at the top of every hour. Each refresh looks at the 
 2. **View All Subscriptions**: Click on a subscription entry to view its full details, including its owner, group, and "last refreshed" timestamp. Changing "last refreshed" changes which reports the next refresh treats as new
 3. **Delete a Subscription**: Subscriptions can be removed if necessary using the Delete action. This also deletes the inbox items collected so far
 
-The subscription list only shows a user's own subscriptions. Staff users can still open any user's inbox and its CSV export by URL (the subscription ID is shown in Django Admin).
+The subscription list only shows a user's own subscriptions. Staff users can still open any user's inbox and its Excel export by URL (the subscription ID is shown in Django Admin).
 
 A refresh only considers reports of the group the subscription was created in. The owner's current active group has no effect on it, so a subscription keeps collecting reports while its owner has another group (or none) active. What matters is membership: a subscription whose owner has been removed from its group is skipped by the hourly refresh and resumes, with the reports it missed meanwhile, once the owner is a member again. The same happens while the owner's account is deactivated. Reports already collected stay in the inbox. Delete the subscription in Django Admin if it should stop for good or its inbox should go.
 
 ## Background Workers and Crash Recovery
 
-Extraction, subscription, and labeling jobs are processed by the `default_worker` and `llm_worker` services; embeddings by `embeddings_worker`. Check their logs (`docker compose logs llm_worker`) when jobs do not progress.
+Extraction, subscription, and labeling jobs are processed by the `default_worker` and `llm_worker` services; embeddings by `embeddings_worker`. Check their logs (e.g. `docker logs radis_prod-llm_worker-1`, where `radis_prod` is the stack name) when jobs do not progress.
 
 When a worker container is killed mid-task (crash, out-of-memory, redeploy), the affected tasks are repaired automatically: `default_worker` and `llm_worker` sweep stale tasks on startup, and a periodic sweep (`ANALYSIS_SWEEP_CRON`, default every minute) requeues tasks whose worker has been silent for longer than `ANALYSIS_STALLED_WORKER_GRACE_SECONDS` (default 30; never set it lower). Embedding subjobs are not analysis tasks; `embeddings_worker` runs no sweep, and interrupted subjobs are retried by the task queue itself. On every deploy the `init` service additionally runs `retry_stalled_jobs`, which re-enqueues queue jobs left behind by dead workers. No manual step is needed after a deploy; to run the sweep by hand, run the `sweep_stale_tasks` management command (see [Running Management Commands](#running-management-commands)).
 
