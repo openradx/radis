@@ -1,5 +1,4 @@
 {% extends "extractions/extractions_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% block title %}
     New Extraction Job
 {% endblock title %}
@@ -62,7 +61,7 @@
     <form action="" method="post" class="pt-3" data-prevent-enter-submit="true">
         {% csrf_token %}
         {{ wizard.management_form }}
-        {% crispy form %}
+        <c-form-fields :form="form" />
         <div class="d-flex gap-2">
             <button type="submit"
                     name="wizard_goto_step"

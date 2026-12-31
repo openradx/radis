@@ -1,5 +1,4 @@
 {% extends "extractions/extractions_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     New Extraction Job
@@ -24,7 +23,29 @@
           @input.debounce.500ms="isLoading = true; htmx.trigger('#search-preview', 'updatePreview');">
         {% csrf_token %}
         {{ wizard.management_form }}
-        {% crispy form %}
+        <c-form-errors :form="form" />
+        <div class="row">
+            <div class="col-md">
+                <c-form-field :field="form.title" />
+                {% if auto_query_generation_enabled %}
+                    {% include "extractions/_query_generation_section.html" %}
+                {% endif %}
+                <c-form-field :field="form.query"
+                              placeholder="{% if auto_query_generation_enabled %}Auto-generated query (editable){% else %}Search query{% endif %}" />
+                {% include "extractions/_search_preview_form_section.html" %}
+            </div>
+            <div id="filters" class="col-3">
+                <c-form-field :field="form.language" />
+                <c-form-field :field="form.modalities" />
+                <c-form-field :field="form.study_date_from" />
+                <c-form-field :field="form.study_date_till" />
+                <c-form-field :field="form.study_description" />
+                <c-form-field :field="form.patient_sex" />
+                <c-range-slider legend="Age range"
+                                :from-field="form.age_from"
+                                :till-field="form.age_till" />
+            </div>
+        </div>
         <div class="d-flex gap-2">
             <button type="submit"
                     name="wizard_goto_step"

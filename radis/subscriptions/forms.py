@@ -1,7 +1,5 @@
 from typing import Any
 
-from crispy_forms.helper import FormHelper
-from crispy_forms.layout import Column, Div, Field, Layout, Row
 from django import forms
 
 from radis.core.form_fields import (
@@ -9,7 +7,6 @@ from radis.core.form_fields import (
     create_language_field,
     create_modality_field,
 )
-from radis.core.layouts import Formset, RangeSlider
 from radis.extractions.forms import OutputFieldForm
 from radis.extractions.models import OutputField
 
@@ -42,40 +39,6 @@ class SubscriptionForm(forms.ModelForm):
         self.fields["age_till"] = age_till
         self.fields["send_finished_mail"].label = "Notify me via mail of new reports"
 
-        self.helper = FormHelper()
-        self.helper.form_tag = False
-        self.helper.layout = self.build_layout()
-
-    def build_layout(self):
-        return Layout(
-            Row(
-                Column(
-                    "name",
-                    "send_finished_mail",
-                    Formset(
-                        "filter_formset",
-                        legend="Filter Questions",
-                        add_form_label="Add Filter Question",
-                    ),
-                    Formset(
-                        "output_formset",
-                        legend="Extraction Fields",
-                        add_form_label="Add Extraction Field",
-                    ),
-                ),
-                Column(
-                    "patient_id",
-                    "language",
-                    "modalities",
-                    "study_description",
-                    "patient_sex",
-                    RangeSlider("Age range", "age_from", "age_till"),
-                    css_class="col-4",
-                    id="filters",
-                ),
-            )
-        )
-
     def clean(self) -> dict[str, Any] | None:
         age_from = self.cleaned_data.get("age_from")
         age_till = self.cleaned_data.get("age_till")
@@ -101,14 +64,6 @@ class FilterQuestionForm(forms.ModelForm):
             *FilterQuestion.ExpectedAnswer.choices,
         ]
         self.fields["expected_answer"].label = "Accept when answer is"
-
-        self.helper = FormHelper()
-        self.helper.form_tag = False
-        self.helper.disable_csrf = True
-        fields = [Field("id", type="hidden"), "question", "expected_answer"]
-        if "DELETE" in self.fields:
-            fields.insert(1, Field("DELETE", type="hidden"))
-        self.helper.layout = Layout(Div(*fields))
 
     def has_changed(self) -> bool:
         if not self.is_bound:

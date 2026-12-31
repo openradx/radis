@@ -7,6 +7,7 @@ from django.contrib.auth.models import Permission
 from django.test import Client, override_settings
 from django.utils import timezone
 from openpyxl import load_workbook
+from pytest_django.asserts import assertContains
 
 from radis.core.models import AnalysisTask
 from radis.extractions.factories import (
@@ -108,6 +109,20 @@ def test_extraction_job_detail_view(client: Client):
     client.force_login(user)
     response = client.get(f"/extractions/jobs/{job.pk}/")
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("path", ["/extractions/jobs/", "/extractions/jobs/{pk}/"])
+def test_extraction_lists_show_everything_with_an_invalid_filter(client: Client, path: str):
+    user = UserFactory.create(is_active=True)
+    job = create_test_extraction_job(owner=user)
+    create_test_extraction_task(job)
+    client.force_login(user)
+
+    response = client.get(path.format(pk=job.pk), {"status": "XX"})
+
+    assert len(response.context["table"].rows) == 1
+    assertContains(response, "Invalid filter, reset to default.")
 
 
 @pytest.mark.django_db
@@ -621,6 +636,39 @@ def test_htmx_endpoints_redirect_anonymous_users(client: Client, url: str):
     response = method(url)
     assert response.status_code == 302
     assert "/login" in response["Location"] or "/accounts" in response["Location"]
+
+
+@override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})
+@pytest.mark.django_db
+@pytest.mark.parametrize("enabled", [True, False])
+def test_search_step_generates_a_query_only_when_enabled(client: Client, settings, enabled: bool):
+    settings.ENABLE_AUTO_QUERY_GENERATION = enabled
+    user = UserFactory.create(is_active=True)
+    group = GroupFactory.create()
+    user.groups.add(group)
+    user.active_group = group
+    user.save()
+    user.user_permissions.add(Permission.objects.get(codename="add_extractionjob"))
+    client.force_login(user)
+
+    response = client.post(
+        "/extractions/jobs/new/",
+        {
+            "extraction_job_wizard_view-current_step": "0",
+            "0-TOTAL_FORMS": "1",
+            "0-INITIAL_FORMS": "0",
+            "0-0-name": "size",
+            "0-0-description": "Size of the lesion",
+            "0-0-output_type": "N",
+        },
+    )
+
+    assert response.status_code == 200
+    html = response.content.decode()
+    assert 'name="1-query"' in html
+    assert ("generate-query" in html) is enabled
+    placeholder = "Auto-generated query (editable)" if enabled else "Search query"
+    assert f'placeholder="{placeholder}"' in html
 
 
 @override_settings(DEBUG_TOOLBAR_CONFIG={"SHOW_TOOLBAR_CALLBACK": _hide_toolbar})

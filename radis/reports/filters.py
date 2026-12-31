@@ -1,9 +1,5 @@
 import django_filters
-from adit_radis_shared.common.types import with_form_helper
-from crispy_forms.helper import FormHelper
-from crispy_forms.layout import HTML, Div, Field, Layout, Submit
 from django import forms
-from django.http import HttpRequest
 
 from .models import Modality, Report
 
@@ -30,30 +26,7 @@ class ReportFilter(django_filters.FilterSet):
     study_description = django_filters.CharFilter(
         label="Study description", lookup_expr="icontains"
     )
-    request: HttpRequest
 
     class Meta:
         model = Report
         fields = ("patient_id",)
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-
-        form_helper = FormHelper()
-        form_helper.form_tag = False
-        form_helper.disable_csrf = True
-        form_helper.layout = Layout(
-            Field("patient_id", css_class="form-control-sm"),
-            Field("modalities", css_class="form-select-sm"),
-            Field("study_date_from", css_class="form-control-sm"),
-            Field("study_date_till", css_class="form-control-sm"),
-            Field("study_description", css_class="form-control-sm"),
-            Div(
-                Submit("submit", "Submit", css_class="btn btn-sm btn-primary"),
-                HTML(
-                    "<a class='btn btn-sm btn-secondary' href='{% url 'report_list' %}'>Reset</a>"
-                ),
-                css_class="d-flex justify-content-center gap-2",
-            ),
-        )
-        with_form_helper(self.form).helper = form_helper

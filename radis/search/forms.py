@@ -1,8 +1,6 @@
 import math
 from typing import Any
 
-from crispy_forms.helper import FormHelper, Layout
-from crispy_forms.layout import Button, Div, Field
 from django import forms
 from django.db import models
 
@@ -11,10 +9,8 @@ from radis.core.form_fields import (
     create_language_field,
     create_modality_field,
 )
-from radis.core.layouts import RangeSlider
 from radis.labels.models import Label
 
-from .layouts import QueryInput
 from .site import SearchFilters
 
 
@@ -104,59 +100,6 @@ class SearchForm(forms.Form):
             required=False, choices=[(label.name, label.name) for label in active_labels]
         )
         self.fields["labels"].widget.attrs["size"] = 6
-
-        self.query_helper = FormHelper()
-        self.query_helper.template = "search/form_elements/form_part.html"  # type: ignore
-        self.query_helper.form_tag = False
-        self.query_helper.disable_csrf = True
-        self.query_helper.layout = self.create_query_layout()
-
-        self.filters_helper = FormHelper()
-        self.filters_helper.template = "search/form_elements/form_part.html"  # type: ignore
-        self.filters_helper.form_tag = False
-        self.filters_helper.disable_csrf = True
-        # The page lists every field error in one alert; inline errors would repeat them.
-        self.filters_helper.form_show_errors = False
-        self.filters_helper.layout = self.create_filters_layout()
-
-    def create_query_layout(self) -> Layout:
-        semantic = "mode" in self.fields
-        return Layout(
-            QueryInput(
-                "query",
-                mode_field="mode" if semantic else None,
-                description_field="description" if semantic else None,
-                notice=self.semantic_notice,
-                query_attrs={"placeholder": "Input your search terms", "autocomplete": "off"},
-            ),
-        )
-
-    def create_filters_layout(self) -> Layout:
-        label_field = (
-            [Field("labels", css_class="form-select-sm")]
-            if self.fields["labels"].choices  # type: ignore
-            else []
-        )
-        return Layout(
-            Field("language", css_class="form-select-sm"),
-            Field("modalities", css_class="form-select-sm"),
-            *label_field,
-            Field("study_date_from", css_class="form-control-sm"),
-            Field("study_date_till", css_class="form-control-sm"),
-            Field("study_description", css_class="form-control-sm"),
-            Field("patient_sex", css_class="form-select-sm"),
-            RangeSlider("Age range", "age_from", "age_till", group_class="input-group-sm"),
-            Div(
-                Button(
-                    "reset_filters",
-                    "Reset filters",
-                    type="button",
-                    css_class="btn btn-sm btn-secondary",
-                    **{"@click": "resetFilters"},
-                ),
-                css_class="d-flex justify-content-center",
-            ),
-        )
 
     def semantic_mode(self) -> bool:
         return self.cleaned_data.get("mode") == SearchMode.SEMANTIC

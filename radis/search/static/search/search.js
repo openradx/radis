@@ -16,15 +16,12 @@ function SearchForm($el) {
         ageTillEl.setAttribute("disabled", true);
       }
     },
-    resetFilters(event) {
+    resetFilters() {
       const filterInputEls = $el.querySelectorAll(
         "#filters input, #filters select"
       );
       for (var i = 0; i < filterInputEls.length; i++) {
         const filterInputEl = filterInputEls[i];
-        if (filterInputEl.id === event.target.id) {
-          continue; // Don't reset the reset button value
-        }
         if (filterInputEl.id === "id_language") {
           filterInputEl.value = filterInputEl.options[0].value;
         } else if (filterInputEl.id === "id_age_from") {

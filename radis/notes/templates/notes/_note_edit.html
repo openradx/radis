@@ -1,9 +1,8 @@
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 <c-dialog title="Note" static :closable="False">
     <form hx-post="{% url 'note_edit' report_id %}">
         {% csrf_token %}
-        {{ form|crispy }}
+        <c-form-fields :form="form" />
         <div class="d-flex justify-content-end">
             <button type="submit" class="btn btn-sm btn-success">
                 {% bootstrap_icon "floppy" %}

@@ -1,5 +1,4 @@
 {% extends "subscriptions/subscription_layout.html" %}
-{% load crispy from crispy_forms_tags %}
 {% load bootstrap_icon from common_extras %}
 {% block title %}
     Subscription Inbox
@@ -70,7 +69,16 @@
                                name="sort_by"
                                value="{{ request.GET.sort_by|default:'' }}">
                         <input type="hidden" name="order" value="{{ request.GET.order|default:'' }}">
-                        {% crispy filter.form %}
+                        <c-form-errors :form="filter.form" />
+                        <c-form-field :field="filter.form.patient_id" small />
+                        <c-form-field :field="filter.form.study_description" small />
+                        <c-form-field :field="filter.form.study_date_from" small />
+                        <c-form-field :field="filter.form.study_date_till" small />
+                        <c-form-field :field="filter.form.modalities" small />
+                        <div class="d-flex justify-content-center gap-2">
+                            <button type="submit" class="btn btn-sm btn-primary">Apply Filters</button>
+                            <a href="{{ request.path }}" class="btn btn-sm btn-secondary">Reset</a>
+                        </div>
                     </div>
                 </div>
             </form>
