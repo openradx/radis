@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="RADIS">
+  <rect width="120" height="120" rx="26" fill="#16225C"/>
+  <g fill="none" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="51" cy="51" r="29" stroke="#fff"/>
+    <path d="M85 85L97 97" stroke="#FFC24B"/>
+    <path d="M41 43.5H61M41 59H51" stroke="#FFC24B" stroke-width="9"/>
+  </g>
+</svg>
