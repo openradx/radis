@@ -1,4 +1,4 @@
-# <img src="resources/icons/logo.svg" width="40" alt=""> RADIS
+# <img src="resources/icons/logo.svg" width="40" align="texttop" alt=""> RADIS
 
 ## About
 
