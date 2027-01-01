@@ -34,7 +34,7 @@ def test_label_result_becomes_stale_after_description_edited():
 
 @pytest.mark.django_db
 def test_label_result_becomes_stale_after_label_renamed():
-    """The name is the schema field key the LLM answers under, so it is part of the definition."""
+    """The label's question quotes its name, so it is part of the definition."""
     label = LabelFactory.create()
     result = LabelResultFactory.create(label=label)
 
@@ -219,7 +219,7 @@ def test_gate_answer_becomes_stale_after_gate_question_edited():
 
 @pytest.mark.django_db
 def test_group_rename_keeps_gate_answer_fresh():
-    """The gate schema keys on the question, so the LLM never sees the group's name."""
+    """The decision model never sees the group's name."""
     group = LabelGroupFactory.create()
     answer = GateAnswerFactory.create(label_group=group)
     before = group.definition_updated_at

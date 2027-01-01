@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
 from django.contrib.admin.options import IS_POPUP_VAR
@@ -56,7 +57,7 @@ class _DefinitionConfirmAdmin(admin.ModelAdmin):
     def mark_stale(self, request: HttpRequest, queryset: QuerySet) -> HttpResponse | None:
         """Move definition_updated_at to now on the selected rows, after a page showing what
         that invalidates. The way to force a re-run when the definition text itself did not
-        change, for instance after a prompt change or a fix to how the gate is asked."""
+        change, for instance after another decision model was configured."""
         items = [(obj, self.definition_change_impact(obj)) for obj in queryset]
         total = sum(impact.count for _, impact in items)
         noun = items[0][1].noun if items else "result"
@@ -183,13 +184,13 @@ class LabelGroupAdmin(_DefinitionConfirmAdmin):
         details = [
             f"{yes} of them currently answer Yes. A Yes that flips to No removes that report's "
             "label results for this group; a No that flips to Yes classifies the group's active "
-            "labels for that report in one more LLM request. Results of reports whose answer "
-            "does not flip stay fresh."
+            "labels for that report in one or more further requests. Results of reports whose "
+            "answer does not flip stay fresh."
         ]
         if not Label.objects.filter(group=obj, active=True).exists():
             details.append(
                 "This group has no active label, so backfills skip it: its gate answers stay "
-                "stale, with no LLM calls, until one of its labels is active again."
+                "stale, with no requests, until one of its labels is active again."
             )
         return DefinitionChangeImpact(count=total, noun="gate answer", details=tuple(details))
 
@@ -208,7 +209,7 @@ class LabelAdmin(_DefinitionConfirmAdmin):
         if not obj.active:
             details = (
                 "This label is inactive, so backfills skip it: its results stay stale, with no "
-                "LLM calls, until it is active again.",
+                "requests, until it is active again.",
             )
         return DefinitionChangeImpact(
             count=LabelResult.objects.filter(label=obj).count(),
@@ -228,10 +229,37 @@ class _ReadOnlyAdmin(admin.ModelAdmin):
         return False
 
 
+class DecisionModelFilter(admin.SimpleListFilter):
+    """Finds results by the model that produced them, in fixed choices: listing the distinct
+    names would scan the whole table on every page load."""
+
+    title = "decision model"
+    parameter_name = "decision_model"
+
+    def lookups(self, request: HttpRequest, model_admin: admin.ModelAdmin) -> list[tuple[str, str]]:
+        choices = [("none", "No model recorded (LLM)"), ("other", "Another model")]
+        if settings.DECISION_MODEL is not None:
+            choices.insert(1, ("current", settings.DECISION_MODEL.model))
+        return choices
+
+    def queryset(self, request: HttpRequest, queryset: QuerySet) -> QuerySet:
+        current = settings.DECISION_MODEL.model if settings.DECISION_MODEL is not None else None
+        match self.value():
+            case "none":
+                return queryset.filter(decision_model="")
+            case "current":
+                if current is None:  # a link saved while a model was configured
+                    return queryset.none()
+                return queryset.filter(decision_model=current)
+            case "other":
+                return queryset.exclude(decision_model__in=["", current or ""])
+        return queryset
+
+
 @admin.register(LabelResult)
 class LabelResultAdmin(_ReadOnlyAdmin):
-    list_display = ("report", "label", "value", "is_stale", "generated_at")
-    list_filter = ("value", "label")
+    list_display = ("report", "label", "value", "decision_model", "is_stale", "generated_at")
+    list_filter = ("value", "label", DecisionModelFilter)
     search_fields = ("report__document_id", "label__name")
     # Inert while read-only, but if the guard is ever loosened these degrade to ID inputs
     # instead of a <select> over the huge Report table.
@@ -244,8 +272,8 @@ class LabelResultAdmin(_ReadOnlyAdmin):
 
 @admin.register(GateAnswer)
 class GateAnswerAdmin(_ReadOnlyAdmin):
-    list_display = ("report", "label_group", "value", "is_stale", "generated_at")
-    list_filter = ("value", "label_group")
+    list_display = ("report", "label_group", "value", "decision_model", "is_stale", "generated_at")
+    list_filter = ("value", "label_group", DecisionModelFilter)
     search_fields = ("report__document_id", "label_group__name")
     # Inert under read-only; see LabelResultAdmin.
     raw_id_fields = ("report", "label_group")
@@ -306,7 +334,7 @@ class LabelingJobAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request: HttpRequest, obj: object = None) -> bool:
         # Active jobs must be canceled first (cancel revokes their queued work) — deleting a
-        # running job would orphan in-flight LLM calls.
+        # running job would orphan in-flight requests.
         if isinstance(obj, LabelingJob) and obj.status in LabelingJob.ACTIVE_STATUSES:
             return False
         return super().has_delete_permission(request, obj)
@@ -357,6 +385,13 @@ class LabelingJobAdmin(admin.ModelAdmin):
     def run_backfill_view(self, request: HttpRequest) -> HttpResponseRedirect:
         changelist_url = reverse("admin:labels_labelingjob_changelist")
         if request.method != "POST":
+            return HttpResponseRedirect(changelist_url)
+        if not settings.DECISION_MODEL_URL:
+            self.message_user(
+                request,
+                "Labeling is switched off: DECISION_MODEL_URL is not set.",
+                level=messages.ERROR,
+            )
             return HttpResponseRedirect(changelist_url)
         try:
             # delay() inside the transaction so the job row and its queue row commit together —

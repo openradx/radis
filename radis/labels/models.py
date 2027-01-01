@@ -11,6 +11,8 @@ from procrastinate.contrib.django.models import ProcrastinateJob
 from radis.core.models import AnalysisJob, AnalysisTask
 from radis.reports.models import Report
 
+from .fields import RealField
+
 
 def normalize_definition_text(value: str) -> str:
     """Canonical form of definition text, so that CRLF line endings (what browsers submit
@@ -27,7 +29,7 @@ def comparable_definition_value(value: object) -> object:
 class DefinitionTrackedModel(models.Model):
     """Abstract base for Label and LabelGroup.
 
-    Tracks when the definition the LLM depends on last changed. save() bumps
+    Tracks when the definition the decision model depends on last changed. save() bumps
     `definition_updated_at` only if a field named in `DEFINITION_FIELDS` differs from the stored
     row (text is compared after normalization). Result staleness is measured against this field,
     not against the auto_now `updated_at`. Like auto_now, it is not maintained by
@@ -105,7 +107,7 @@ class DefinitionTrackedModel(models.Model):
 
 
 class LabelGroup(DefinitionTrackedModel):
-    # The gate schema keys on the question itself, so the name is never shown to the LLM.
+    # The name is never shown to the decision model.
     DEFINITION_FIELDS = ("gate_question",)
 
     id: int
@@ -124,7 +126,7 @@ class LabelGroup(DefinitionTrackedModel):
 
 
 class Label(DefinitionTrackedModel):
-    # name is the classification schema's field key; the group decides which gate answer the
+    # The question quotes name and description; the group decides which gate answer the
     # results were produced under.
     DEFINITION_FIELDS = ("group", "name", "description")
 
@@ -132,7 +134,7 @@ class Label(DefinitionTrackedModel):
     group_id: int
     group = models.ForeignKey(LabelGroup, on_delete=models.CASCADE, related_name="labels")
     name = models.CharField(max_length=100)  # the label string that surfaces (e.g. "pneumonia")
-    description = models.TextField()  # definition sent to the LLM to classify this label
+    description = models.TextField()  # definition quoted in the label's question
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)  # audit only; see definition_updated_at
@@ -162,6 +164,13 @@ class LabelResult(models.Model):
     report = models.ForeignKey(Report, on_delete=models.CASCADE, related_name="label_results")
     label = models.ForeignKey(Label, on_delete=models.CASCADE, related_name="results")
     value = models.CharField(max_length=11, choices=Value.choices)
+    # The decision behind `value`. Empty on results the LLM produced.
+    p_present = RealField("P(present)", null=True, blank=True)
+    p_likely = RealField("P(likely)", null=True, blank=True)
+    p_possible = RealField("P(possible)", null=True, blank=True)
+    p_absent = RealField("P(absent)", null=True, blank=True)
+    p_unmentioned = RealField("P(unmentioned)", null=True, blank=True)
+    decision_model = models.CharField(max_length=255, blank=True, default="")
     generated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -198,6 +207,9 @@ class GateAnswer(models.Model):
         LabelGroup, on_delete=models.CASCADE, related_name="gate_answers"
     )
     value = models.CharField(max_length=3, choices=Value.choices)
+    # The decision behind `value`. Empty on answers the LLM gave.
+    p_yes = RealField("P(yes)", null=True, blank=True)
+    decision_model = models.CharField(max_length=255, blank=True, default="")
     generated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

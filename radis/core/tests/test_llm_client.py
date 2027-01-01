@@ -84,11 +84,11 @@ async def test_chat_sends_the_features_model_and_params(settings):
 def test_each_feature_gets_its_own_model(settings):
     settings.LLM_MODELS = {
         "extractions": ModelSpec("small-model"),
-        "labeling": ModelSpec("big-model"),
+        "subscriptions": ModelSpec("big-model"),
     }
     with patch("openai.OpenAI"):
         assert LLMClient("extractions")._llm_model_name == "small-model"
-        assert LLMClient("labeling")._llm_model_name == "big-model"
+        assert LLMClient("subscriptions")._llm_model_name == "big-model"
 
 
 def test_unknown_feature_is_rejected(settings):

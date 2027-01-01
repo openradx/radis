@@ -77,12 +77,12 @@ def test_every_feature_falls_back_to_the_default_model(clean_llm_env):
 
 def test_a_feature_can_override_the_default_model(clean_llm_env):
     clean_llm_env.setenv("LLM_DEFAULT_MODEL", "small-model")
-    clean_llm_env.setenv("LLM_LABELING_MODEL", "big-model?reasoning_effort=low")
+    clean_llm_env.setenv("LLM_EXTRACTIONS_MODEL", "big-model?reasoning_effort=low")
 
     models = _resolve_llm_models()
 
-    assert models["labeling"].model == "big-model"
-    assert models["labeling"].params == {"reasoning_effort": "low"}
+    assert models["extractions"].model == "big-model"
+    assert models["extractions"].params == {"reasoning_effort": "low"}
     # Everything else keeps the default.
     assert models["chats"].model == "small-model"
 
@@ -90,9 +90,9 @@ def test_a_feature_can_override_the_default_model(clean_llm_env):
 def test_a_blank_override_falls_back_rather_than_failing(clean_llm_env):
     # The dev compose file passes every override through, empty when it is not configured.
     clean_llm_env.setenv("LLM_DEFAULT_MODEL", "default-model")
-    clean_llm_env.setenv("LLM_LABELING_MODEL", "")
+    clean_llm_env.setenv("LLM_EXTRACTIONS_MODEL", "")
 
-    assert _resolve_llm_models()["labeling"].model == "default-model"
+    assert _resolve_llm_models()["extractions"].model == "default-model"
 
 
 def test_a_malformed_default_is_reported_as_a_configuration_error(clean_llm_env):

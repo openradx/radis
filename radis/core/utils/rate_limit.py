@@ -3,7 +3,7 @@ import email.utils
 import logging
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 
 import openai
@@ -21,8 +21,16 @@ TRANSIENT_ERRORS: tuple[type[Exception], ...] = (
 class RateLimited(Exception):
     """A call could not complete within its wait budget; defer it."""
 
-    def __init__(self, message: str = "LLM rate limit exceeded the wait budget") -> None:
+    def __init__(self, message: str = "Rate limit exceeded the wait budget") -> None:
         super().__init__(message)
+
+
+class UpstreamRateLimited(Exception):
+    """A 429 from a provider that is not called through the openai SDK."""
+
+    def __init__(self, retry_after: float | None) -> None:
+        super().__init__("The provider is rate limiting")
+        self.retry_after = retry_after  # seconds, None without a usable header
 
 
 class RateLimitGate:
@@ -111,16 +119,21 @@ class RateLimitGate:
             await self._async_sleep(max(0.0, open_at - self._now()))
 
 
-def _parse_retry_after(exc: openai.RateLimitError) -> float | None:
-    """Read Retry-After from a 429 response as seconds, or None.
-
-    Handles `retry-after-ms`, `retry-after` in seconds, and an HTTP-date.
-    """
+def _parse_retry_after(exc: openai.RateLimitError | UpstreamRateLimited) -> float | None:
+    """The seconds a 429 asks to wait, or None."""
+    if isinstance(exc, UpstreamRateLimited):
+        return exc.retry_after
     response = getattr(exc, "response", None)
     if response is None:
         return None
-    headers = response.headers
+    return parse_retry_after_headers(response.headers)
 
+
+def parse_retry_after_headers(headers: Mapping[str, str]) -> float | None:
+    """Read Retry-After from the headers of a 429 response as seconds, or None.
+
+    Handles `retry-after-ms`, `retry-after` in seconds, and an HTTP-date.
+    """
     ms = headers.get("retry-after-ms")
     if ms is not None:
         try:
@@ -166,7 +179,7 @@ def run_through_gate[T](
             result = fn()
             gate.note_success()
             return result
-        except openai.RateLimitError as exc:
+        except (openai.RateLimitError, UpstreamRateLimited) as exc:
             retry_after = _parse_retry_after(exc)
             pause = gate.note_rate_limited(retry_after)  # arm first so others back off too
             logger.warning("Rate-limited; backing off %.1fs", pause)
@@ -189,7 +202,7 @@ async def run_through_gate_async[T](
             result = await fn()
             gate.note_success()
             return result
-        except openai.RateLimitError as exc:
+        except (openai.RateLimitError, UpstreamRateLimited) as exc:
             retry_after = _parse_retry_after(exc)
             pause = gate.note_rate_limited(retry_after)  # arm first so others back off too
             logger.warning("Rate-limited; backing off %.1fs", pause)
