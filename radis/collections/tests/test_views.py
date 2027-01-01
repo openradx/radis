@@ -2,14 +2,16 @@ import re
 
 import pytest
 from adit_radis_shared.accounts.factories import GroupFactory, UserFactory
+from adit_radis_shared.accounts.models import User
 from django.contrib.messages import get_messages
-from django.test import Client
+from django.test import Client, RequestFactory
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
 from pytest_mock import MockerFixture
 
 from radis.collections.factories import CollectionFactory
+from radis.collections.views import CollectionSelectView
 from radis.reports.factories import LanguageFactory, ReportFactory
 from radis.reports.models import Report
 
@@ -205,6 +207,25 @@ def test_collection_select_view_add_report_in_active_group(client: Client):
     assert response.status_code == 200
     assert collection.reports.contains(report)
     user.refresh_from_db()
+    assert user.preferences["last_used_collection"] == collection.pk
+
+
+@pytest.mark.django_db
+def test_collection_select_view_does_not_undo_a_deactivation(rf: RequestFactory):
+    user, group = create_user_with_active_group()
+    collection = CollectionFactory.create(owner=user)
+    report = create_test_report()
+    report.groups.add(group)
+    request = rf.post("/", {"action": "add", "collection": collection.pk})
+    request.user = User.objects.get(pk=user.pk)
+    # An admin deactivates the user after the request has loaded them.
+    User.objects.filter(pk=user.pk).update(is_active=False)
+
+    response = CollectionSelectView.as_view()(request, report_id=report.pk)
+
+    assert response.status_code == 200
+    user.refresh_from_db()
+    assert not user.is_active
     assert user.preferences["last_used_collection"] == collection.pk
 
 
