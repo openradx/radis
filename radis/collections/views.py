@@ -215,7 +215,9 @@ class CollectionSelectView(LoginRequiredMixin, View):
 
             collection.reports.add(report)
             request.user.preferences[LAST_USED_COLLECTION_PREFERENCE] = collection.pk
-            request.user.save()
+            # Saving all fields could undo what an admin changes at the same time, such as a
+            # deactivation.
+            request.user.save(update_fields=["preferences"])
             response = trigger_client_event(response, f"collectedReportsChanged_{collection.pk}")
             response = trigger_client_event(response, f"collectionsOfReportChanged_{report_id}")
         elif action == "remove":
